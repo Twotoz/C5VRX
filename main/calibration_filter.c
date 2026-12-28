@@ -35,6 +35,7 @@
 #define FILTER_XNARROW_MIN_KHZ 8000u
 static unsigned quiet_limit(int clip_pm) { return dsp_quiet_limit(clip_pm); }
 #define CAL_WINDOWS        96u
+#define KHZ16(v) ((uint16_t)((v) > 65535u ? 65535u : (v)))
 typedef struct {
     uint8_t version;
     filter_entry_t normal, narrow, wide;
@@ -72,7 +73,13 @@ static unsigned s_cal_done, s_cal_total;
  * and 63 are tried too, and 52 fills the gap around the 12 MHz class. */
 #define FILTER_CODES  13u
 #define FILTER_SKIRTS 5u
+#define FILTER_SETTINGS (2u * FILTER_CODES * FILTER_SKIRTS)
+#define FILTER_TRIES  6u   /* candidates rechecked per class */
 static int64_t s_cal_t0;
+/* DC searches left in this sweep (~1 s each): the codes carry over, so a board
+ * needs a few; the limit bounds the time where a search does not hold. */
+#define SWEEP_DC_SEARCHES 24u
+static unsigned s_sweep_searches;
 static bool s_cal_own_channel;
 static void cal_status(void)
 {
@@ -97,12 +104,20 @@ static bool measure_setting(rf_filter_t f, unsigned *width, unsigned *nbw, bool 
         *width = *nbw = 0;
         return true;
     }
+    dco_sweep_hold();
     vTaskDelay(pdMS_TO_TICKS(20));
     unsigned env = 0;
     int clip = 0;
     cal_noise_t a = {0};
+    if (!noise_collect(&a, 24u)) return false;
+    if (cal_noise_dc_large(&a) && s_sweep_searches) {
+        --s_sweep_searches;
+        if (dco_sweep_search()) {
+            memset(&a, 0, sizeof(a));
+            if (!noise_collect(&a, 24u)) return false;
+        }
+    }
     if (best_nbw) {
-        if (!noise_collect(&a, 24u)) return false;
         const unsigned sw = dsp_psd_width_khz(a.psd), sn = dsp_psd_nbw_khz(a.psd);
         env = a.env_sum / a.got; clip = cal_noise_clipping(&a);
         const bool dc_rails = cal_noise_dc_rails(&a);
@@ -137,6 +152,11 @@ static bool channel_quiet(void)
     unsigned env = 0;
     int clip = 0;
     const char *why = video_recent() ? "video_sync" : noise_check(&env, &clip);
+    /* DC pinning the noise on a rail is no carrier: correct it, look again. */
+    if (why && !strcmp(why, "dc_rails") && s_sweep_searches) {
+        --s_sweep_searches;
+        if (dco_sweep_search()) why = noise_check(&env, &clip);
+    }
     printf("FILTER_CAL channel=%s freq=%u gain=%u quiet=%u reason=%s env_x100=%u clip_pm=%d\n", rf_channel()->name,
            rf_frequency_mhz(), s_current_gain, why == NULL, why ? why : "-", env, clip);
     return why == NULL;
@@ -154,6 +174,7 @@ static bool find_quiet_channel(size_t original)
         if (ch == original) continue;
         if (abs((int)rf_channel_freq(ch) - (int)s_original_mhz) < 40) continue;
         if (rf_set_channel(ch) != ESP_OK) continue;
+        dco_sweep_begin();
         receiver_set_gain(receiver_gain_top());   /* useful top: under an external LNA G83 folds */
         vTaskDelay(pdMS_TO_TICKS(50));
         if (channel_quiet()) return true;
@@ -171,6 +192,8 @@ bool filter_calibrate(bool automatic)
     s_original_mhz = rf_frequency_mhz();
     const rf_filter_t previous = rf_filter(), calibrated = {PHY_FILTER_CALIBRATED, 0, false};
     s_scan_active = true;              /* control loop and AFC stand aside */
+    s_sweep_searches = SWEEP_DC_SEARCHES;
+    dco_sweep_begin();
     bool ok = rf_set_filter(calibrated);
     receiver_set_gain(receiver_gain_top());   /* useful top: under an external LNA G83 folds */
     vTaskDelay(pdMS_TO_TICKS(50));
@@ -187,13 +210,12 @@ bool filter_calibrate(bool automatic)
     bool quiet = false, carrier = false;
     if (ok && !(ok = measure_setting(calibrated, &width, &cal_nbw, &quiet, &carrier, NULL, NULL) && quiet))
         fail = carrier ? "carrier_detected" : "not_quiet";
-    rf_filter_t best = calibrated, narrow = calibrated;
-    unsigned best_nbw = ok && width >= FILTER_MIN_KHZ ? cal_nbw : 0, best_width = width;
-    unsigned narrow_nbw = ok && width >= FILTER_NARROW_KHZ ? cal_nbw : 0, narrow_width = width;
-    rf_filter_t wide = calibrated;
-    unsigned wide_nbw = ok && width >= FILTER_WIDE_KHZ ? cal_nbw : 0, wide_width = width;
-    rf_filter_t xnarrow = calibrated;   /* smallest -3 dB width, then lower noise bandwidth */
-    unsigned xnarrow_nbw = ok && width >= FILTER_XNARROW_MIN_KHZ ? cal_nbw : 0, xnarrow_width = width;
+    /* Classes: NORMAL, NARROW, WIDE by noise bandwidth, XNARROW by width. */
+    static const unsigned minimum[4] = {FILTER_MIN_KHZ, FILTER_NARROW_KHZ, FILTER_WIDE_KHZ, FILTER_XNARROW_MIN_KHZ};
+    unsigned incumbents[3];   /* lowest noise bandwidth so far, for the screening */
+    for (unsigned k = 0; k < 3u; ++k) incumbents[k] = ok && width >= minimum[k] ? cal_nbw : 0;
+    cal_filter_result_t *const results = calloc(FILTER_SETTINGS, sizeof(*results));
+    if (ok && !results) { ok = false; fail = "no_memory"; }
     static const int8_t codes[FILTER_CODES] = {PHY_FILTER_CALIBRATED, 0, 8, 16, 24, 32, 40, 48, 52, 56, 60, 62, 63};
     static const uint8_t skirts[FILTER_SKIRTS] = {0, 8, 16, 24, 32};
     /* First pass screens all 130 settings. Any screen/full discrepancy
@@ -205,60 +227,55 @@ bool filter_calibrate(bool automatic)
             for (unsigned c = 0; ok && c < sizeof(codes); ++c)
                 for (unsigned k = 0; ok && k < sizeof(skirts); ++k) {
                     rf_filter_t f = {codes[c], skirts[k], d == 1u};
-                    const unsigned incumbents[3] = {best_nbw, narrow_nbw, wide_nbw};
                     if (!measure_setting(f, &width, &nbw, &quiet, &carrier,
                                          pass == 0u ? incumbents : NULL, &screen_fault)) { ok = false; fail = "probe_failed"; break; }
                     if (carrier) { ok = false; fail = "carrier_detected"; break; }   /* appeared mid-sweep */
-                    if (quiet && nbw && width >= FILTER_MIN_KHZ && (!best_nbw || nbw < best_nbw)) {
-                        best = f; best_nbw = nbw; best_width = width;
-                    }
-                    if (quiet && nbw && width >= FILTER_NARROW_KHZ && (!narrow_nbw || nbw < narrow_nbw)) {
-                        narrow = f; narrow_nbw = nbw; narrow_width = width;
-                    }
-                    if (quiet && nbw && width >= FILTER_WIDE_KHZ && (!wide_nbw || nbw < wide_nbw)) {
-                        wide = f; wide_nbw = nbw; wide_width = width;
-                    }
-                    if (quiet && nbw && width >= FILTER_XNARROW_MIN_KHZ &&
-                        (!xnarrow_nbw || width < xnarrow_width || (width == xnarrow_width && nbw < xnarrow_nbw))) {
-                        xnarrow = f; xnarrow_nbw = nbw; xnarrow_width = width;
-                    }
+                    if (!quiet || !nbw) continue;
+                    results[(d * FILTER_CODES + c) * FILTER_SKIRTS + k] = (cal_filter_result_t){KHZ16(width), KHZ16(nbw)};
+                    for (unsigned m = 0; m < 3u; ++m)
+                        if (width >= minimum[m] && (!incumbents[m] || nbw < incumbents[m])) incumbents[m] = nbw;
                 }
         if (!screen_fault || !ok || pass == 1u) break;
         printf("FILTER_CAL screen=fallback_full\n");
-        best = narrow = wide = xnarrow = calibrated;
-        best_nbw = best_width = narrow_nbw = narrow_width = wide_nbw = wide_width = 0;
-        xnarrow_nbw = xnarrow_width = 0;
+        memset(results, 0, FILTER_SETTINGS * sizeof(*results));
+        memset(incumbents, 0, sizeof(incumbents));
         s_cal_total += 2u * FILTER_CODES * FILTER_SKIRTS;
     }
     /* Re-check on the calibrated bytes before trusting the sweep. */
     if (ok && !(ok = measure_setting(calibrated, &width, &nbw, &quiet, &carrier, NULL, NULL) && quiet))
         fail = carrier ? "carrier_detected" : "recheck_not_quiet";
-    /* Independent full rechecks of each distinct winner. Screening never
-     * relaxes the stored width requirement, quiet gate or final precision. */
-    rf_filter_t winners[4] = {best, narrow, wide, xnarrow};
-    unsigned *widths[4] = {&best_width, &narrow_width, &wide_width, &xnarrow_width};
-    unsigned *nbws[4] = {&best_nbw, &narrow_nbw, &wide_nbw, &xnarrow_nbw};
-    static const unsigned minimum[4] = {FILTER_MIN_KHZ, FILTER_NARROW_KHZ, FILTER_WIDE_KHZ, FILTER_XNARROW_MIN_KHZ};
+    /* An independent full recheck of each class's winner; a rejected one makes
+     * way for the class's next candidate. One failed recheck of any class used
+     * to discard the whole sweep: board B lost it on WIDE (15.6 of 16 MHz),
+     * board C on an envelope of 128 against 127 (2026-12-01), and on the host
+     * model 82 of 160 sweeps ended that way. Only NORMAL is required; another
+     * class without a verified setting stays on the firmware base map. */
+    filter_entry_t entry[4] = {0};
+    int winner[4] = {-1, -1, -1, -1};
     for (unsigned k = 0; ok && k < 4u; ++k) {
-        if (!*nbws[k]) continue;
-        bool duplicate = false;
-        for (unsigned j = 0; j < k; ++j)
-            if (*nbws[j] && rf_filter_equal(winners[j], winners[k])) {
-                *widths[k] = *widths[j]; *nbws[k] = *nbws[j]; duplicate = true; break;
+        uint8_t rejected[(FILTER_SETTINGS + 7u) / 8u] = {0};
+        for (unsigned t = 0; ok && t < FILTER_TRIES && !entry[k].valid; ++t) {
+            const int w = cal_filter_pick(results, FILTER_SETTINGS, minimum[k], k == 3u, rejected);
+            if (w < 0) break;
+            const unsigned s = (unsigned)w;
+            for (unsigned j = 0; j < k; ++j)
+                if (winner[j] == w && entry[j].width_khz >= minimum[k]) entry[k] = entry[j];
+            if (!entry[k].valid) {
+                const rf_filter_t f = {codes[s / FILTER_SKIRTS % FILTER_CODES], skirts[s % FILTER_SKIRTS],
+                                       s >= FILTER_CODES * FILTER_SKIRTS};
+                ++s_cal_total;
+                if (!measure_setting(f, &width, &nbw, &quiet, &carrier, NULL, NULL)) { ok = false; fail = "probe_failed"; break; }
+                if (carrier) { ok = false; fail = "carrier_detected"; break; }
+                if (quiet && width >= minimum[k] &&
+                    cal_filter_screen_agrees(results[s].width_khz, results[s].nbw_khz, width, nbw))
+                    entry[k] = (filter_entry_t){1u, f.bw20, (uint8_t)f.skirt, (int8_t)f.code, KHZ16(width), KHZ16(nbw)};
             }
-        if (!duplicate) {
-            ++s_cal_total;
-            if (!measure_setting(winners[k], &width, &nbw, &quiet, &carrier, NULL, NULL) || !quiet ||
-                !cal_filter_screen_agrees(*widths[k], *nbws[k], width, nbw)) {
-                ok = false; fail = "winner_recheck_failed"; break;
-            }
-            *widths[k] = width; *nbws[k] = nbw;
+            if (entry[k].valid) winner[k] = w;
+            else rejected[s >> 3] |= (uint8_t)(1u << (s & 7u));
         }
-        if (*widths[k] < minimum[k]) { ok = false; fail = "winner_width_failed"; }
     }
-    /* The normal class must be a measured setting: a noise bandwidth of 0
-     * means nothing reached the minimum width. */
-    if (ok && !best_nbw) { ok = false; fail = "no_wide_setting"; }
+    free(results);
+    if (ok && !entry[0].valid) { ok = false; fail = "no_normal_setting"; }
     /* Back to the exact original tuning; a failed retune is retried and
      * reported, never assumed. */
     bool restored = rf_channel_index() == original;
@@ -266,6 +283,7 @@ bool filter_calibrate(bool automatic)
         restored = rf_set_channel(original) == ESP_OK;
         if (!restored) vTaskDelay(pdMS_TO_TICKS(50));
     }
+    dco_sweep_begin();   /* the sweep's codes and bank 1 end here */
     if (!restored) printf("FILTER_CAL error: retune to %u MHz failed\n", s_original_mhz);
     if (rf_offset_khz() != original_offset) rf_set_offset_khz(original_offset);
     if (rf_offset_khz() != original_offset) {
@@ -276,17 +294,12 @@ bool filter_calibrate(bool automatic)
      * sweep that ends elsewhere is discarded and tried on the next boot. */
     if (ok && !restored) { ok = false; fail = "restore_failed"; }
     if (ok) {
-#define KHZ16(v) ((uint16_t)((v) > 65535u ? 65535u : (v)))
-        const filter_blob_t cal = {FILTER_VERSION,
-            {1u, best.bw20, best.skirt, best.code, KHZ16(best_width), KHZ16(best_nbw)},
-            {narrow_nbw ? 1u : 0u, narrow.bw20, narrow.skirt, narrow.code, KHZ16(narrow_width), KHZ16(narrow_nbw)},
-            {wide_nbw ? 1u : 0u, wide.bw20, wide.skirt, wide.code, KHZ16(wide_width), KHZ16(wide_nbw)},
-            KHZ16(cal_nbw)};
+        const filter_blob_t cal = {FILTER_VERSION, entry[0], entry[1], entry[2], KHZ16(cal_nbw)};
+        const rf_filter_t best = {entry[0].code, entry[0].skirt, entry[0].bw20 != 0};
         if (!rf_set_filter(best)) { ok = false; fail = "best_not_applied"; }
         else if (!blob_store("filter", &cal, sizeof(cal))) { ok = false; fail = "nvs_failed"; }
         else s_filter_cal = cal;
-        const filter_xn_blob_t xn = {FILTER_VERSION, {xnarrow_nbw ? 1u : 0u, xnarrow.bw20, xnarrow.skirt,
-                                                      xnarrow.code, KHZ16(xnarrow_width), KHZ16(xnarrow_nbw)}};
+        const filter_xn_blob_t xn = {FILTER_VERSION, entry[3]};
         if (ok) {   /* optional class: a failed store only leaves XNARROW out of the menu */
             if (blob_store("filter_xn", &xn, sizeof(xn))) s_filter_xn = xn;
             else printf("FILTER_CAL warning: XNARROW not stored\n");
@@ -294,14 +307,11 @@ bool filter_calibrate(bool automatic)
     }
     if (ok) {
         s_filter_result = "stored";
-        printf("FILTER_CAL normal bw=%s code=%d skirt=%u width_khz=%u nbw_khz=%u | narrow bw=%s code=%d "
-               "skirt=%u width_khz=%u nbw_khz=%u | wide bw=%s code=%d skirt=%u width_khz=%u nbw_khz=%u | "
-               "calibrated_nbw_khz=%u\n", best.bw20 ? "BW20" : "BW40",
-               best.code, best.skirt, best_width, best_nbw, narrow.bw20 ? "BW20" : "BW40", narrow.code,
-               narrow.skirt, narrow_width, narrow_nbw, wide.bw20 ? "BW20" : "BW40", wide.code, wide.skirt,
-               wide_width, wide_nbw, cal_nbw);
-        printf("FILTER_CAL xnarrow bw=%s code=%d skirt=%u width_khz=%u nbw_khz=%u\n", xnarrow.bw20 ? "BW20" : "BW40",
-               xnarrow.code, xnarrow.skirt, xnarrow_width, xnarrow_nbw);
+        static const char *const names[4] = {"normal", "narrow", "wide", "xnarrow"};
+        for (unsigned k = 0; k < 4u; ++k)
+            printf("FILTER_CAL %s valid=%u bw=%s code=%d skirt=%u width_khz=%u nbw_khz=%u\n", names[k], entry[k].valid,
+                   entry[k].bw20 ? "BW20" : "BW40", entry[k].code, entry[k].skirt, entry[k].width_khz, entry[k].nbw_khz);
+        printf("FILTER_CAL calibrated_nbw_khz=%u dc_searches=%u\n", cal_nbw, SWEEP_DC_SEARCHES - s_sweep_searches);
     } else {
         if (!rf_set_filter(previous)) printf("FILTER_CAL error: previous filter not applied\n");
         s_filter_result = fail ? fail : "sweep_failed";

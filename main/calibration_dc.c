@@ -478,6 +478,21 @@ void dco_hold_for_scan(void)
     if (dco_hold_codes(s_current_gain, code, &preset)) (void)phy_dco_hold(code[0], code[1]);   /* the live trim too */
 }
 
+/* Filter sweep (calibration_filter.c): one DC pair for the live gain row,
+ * found on the setting being measured and held on the next ones. The sweep
+ * used to run on the chip's own DC, and the DC table can only be measured
+ * after it (its codes belong to a filter). Nothing here is stored. */
+static int s_sweep_code[2] = {-1, -1};
+void dco_sweep_begin(void)      /* sweep start and end, and every channel change */
+{
+    (void)phy_dco_release();
+    phy_dco_bank1_reset(s_dco.lo, s_dco.hi);   /* bank 1 belongs to the frequency (phy.c pin_bank1) */
+    s_sweep_code[0] = s_sweep_code[1] = -1;
+}
+void dco_sweep_hold(void)       /* rf_set_filter released it */
+{
+    if (s_sweep_code[0] >= 0 && !phy_dco_held()) (void)phy_dco_hold(s_sweep_code[0], s_sweep_code[1]);
+}
 /* Bench labs (sense_lab.c) write gains while paused too: the same explicit
  * hold, so TEST and STOCK rows keep their calibrated DC. */
 bool calibration_dc_hold_current(void)
@@ -526,6 +541,20 @@ static bool dco_measure_fast(int dc[2])
     if (!collect(16, &w) || w.windows != 16u) return false;
     dc[0] = w.dc_i; dc[1] = w.dc_q;
     return true;
+}
+
+bool dco_sweep_search(void)
+{
+    phy_dco_result_t res;
+    (void)phy_dco_release();
+    (void)phy_dco_search_verified(dco_measure_fast, dco_measure, s_sweep_code[0] >= 0 ? s_sweep_code : NULL, &res);
+    const bool ok = res.measured && abs(res.residual_mcells[0]) <= CAL_SWEEP_DC_MCELLS &&
+                    abs(res.residual_mcells[1]) <= CAL_SWEEP_DC_MCELLS;
+    if (ok) { s_sweep_code[0] = res.codes[0]; s_sweep_code[1] = res.codes[1]; }
+    dco_sweep_hold();
+    printf("FILTER_CAL dc_search ok=%u codes=%d/%d residual=%d/%d\n", ok, res.codes[0], res.codes[1],
+           res.residual_mcells[0], res.residual_mcells[1]);
+    return ok;
 }
 
 /* Receiver noise: flat envelope statistic, and not dead or railing IQ

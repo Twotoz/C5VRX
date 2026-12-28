@@ -67,8 +67,30 @@ static void test_dc_probe_and_pass(void)
     assert(!strcmp(cal_dco_pass_result("carrier_detected", 1, 1), "carrier_detected"));
 }
 
+/* The sweep's winners per class, with the two boards that lost a whole
+ * sweep to one failed recheck (2026-12-01). */
+static void test_filter_pick(void)
+{
+    const cal_filter_result_t r[] = {
+        {13125, 14211}, {11875, 12668}, {16250, 17148}, {10625, 13045}, {10625, 13128}, {16875, 17742}, {0, 0}, {12500, 13912},
+    };
+    const unsigned n = sizeof(r) / sizeof(r[0]);
+    uint8_t rejected[1] = {0};
+    assert(cal_filter_pick(r, n, 12000, false, rejected) == 7);
+    assert(cal_filter_pick(r, n, 10000, false, rejected) == 1);
+    assert(cal_filter_pick(r, n, 16000, false, rejected) == 2);
+    assert(cal_filter_pick(r, n, 8000, true, rejected) == 3);
+    rejected[0] = 1u << 2;                       /* board B: WIDE rechecked at 15.6 MHz */
+    assert(cal_filter_pick(r, n, 16000, false, rejected) == 5);
+    rejected[0] = 1u << 3;                       /* board C: the narrowest rechecked not quiet */
+    assert(cal_filter_pick(r, n, 8000, true, rejected) == 4);
+    rejected[0] = (1u << 2) | (1u << 5);
+    assert(cal_filter_pick(r, n, 16000, false, rejected) == -1);
+}
+
 int main(void)
 {
+    test_filter_pick();
     test_dc_probe_and_pass();
     static uint8_t s[N];
     unsigned width, nbw, env;

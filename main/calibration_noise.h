@@ -7,6 +7,7 @@ typedef struct {
     float psd[DSP_FFT_N];
     unsigned got, env_sum;
     unsigned rails, lo_i, hi_i, lo_q, hi_q;
+    int sum_i, sum_q;            /* dsp units, 2v+1: twice a cell */
 } cal_noise_t;
 static inline void cal_noise_add(cal_noise_t *a, const uint8_t *s, size_t n)
 {
@@ -15,6 +16,8 @@ static inline void cal_noise_add(cal_noise_t *a, const uint8_t *s, size_t n)
     a->env_sum += dsp_envelope_ratio_x100(s, n);
     for (size_t k = 0; k < n; ++k) {
         const int i = dsp_i(s[k]), q = dsp_q(s[k]);
+        a->sum_i += 2 * i + 1;
+        a->sum_q += 2 * q + 1;
         a->lo_i += i == -8;
         a->hi_i += i == 7;
         a->lo_q += q == -8;
@@ -56,6 +59,39 @@ static inline bool cal_filter_screen_agrees(unsigned w0, unsigned n0, unsigned w
     unsigned dw = w0 > w1 ? w0 - w1 : w1 - w0;
     unsigned dn = n0 > n1 ? n0 - n1 : n1 - n0;
     return n0 && n1 && dw <= 2500u && (uint64_t)dn * 4u <= n1;
+}
+/* The sweep corrects the receiver DC first where it is this large: board C,
+ * 2026-12-01, swept on the chip's own DC with 18 % of the samples clipped
+ * and stored 17.9 MHz where a centred run measured 14-15.5 MHz. A carrier
+ * rotates, so its mean stays near zero and never asks for a search. */
+#define CAL_SWEEP_DC_MCELLS 1000
+static inline bool cal_noise_dc_large(const cal_noise_t *a)
+{
+    if (!a->got) return false;
+    const int n = (int)(a->got * 256u);
+    const int i = (int)((int64_t)a->sum_i * 500 / n), q = (int)((int64_t)a->sum_q * 500 / n);
+    return cal_noise_dc_rails(a) || i > CAL_SWEEP_DC_MCELLS || i < -CAL_SWEEP_DC_MCELLS ||
+           q > CAL_SWEEP_DC_MCELLS || q < -CAL_SWEEP_DC_MCELLS;
+}
+/* One fully measured, quiet setting of the sweep; nbw_khz 0 = not eligible. */
+typedef struct { uint16_t width_khz, nbw_khz; } cal_filter_result_t;
+/* The best setting of one class: the lowest noise bandwidth that covers
+ * minimum, or (narrowest) the smallest width, then the lowest bandwidth.
+ * rejected: a bit per setting whose recheck failed for this class. -1 = none. */
+static inline int cal_filter_pick(const cal_filter_result_t *r, unsigned count, unsigned minimum, bool narrowest,
+                                  const uint8_t *rejected)
+{
+    int best = -1;
+    for (unsigned k = 0; k < count; ++k) {
+        if (!r[k].nbw_khz || r[k].width_khz < minimum || ((rejected[k >> 3] >> (k & 7u)) & 1u)) continue;
+        if (best >= 0) {
+            const cal_filter_result_t *b = &r[best];
+            if (narrowest && r[k].width_khz != b->width_khz) { if (r[k].width_khz > b->width_khz) continue; }
+            else if (r[k].nbw_khz >= b->nbw_khz) continue;
+        }
+        best = (int)k;
+    }
+    return best;
 }
 static inline const char *cal_channel_quiet(const uint8_t *s, unsigned windows, bool recent_sync,
                                           unsigned *env, int *clip)

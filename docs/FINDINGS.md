@@ -1,5 +1,35 @@
 # C5VRX-5 findings
 
+## Filter calibration lost on one failed recheck (2026-12-29, board logs + host; fix not on a board)
+
+C5VRX by Twotoz and the C5VRX contributors. Extends the analog filter sweep
+(2026-10-12, 2026-10-19), its screening (2026-10-25) and the DC-rail gate (#325).
+
+Three full calibrations on two other C5 boards (logs of 2026-12-01, the same
+sweep code in Triversity) all went wrong in the filter step:
+
+| board | end | cause |
+| --- | --- | --- |
+| B | `winner_width_failed` | the optional WIDE class rechecked at 15.6 MHz, 16.0 required |
+| C, run 1 | stored NORMAL 17.9 MHz noise bandwidth | swept on the chip's own DC, 18 % of the samples clipped; run 2 measured 14-15.5 MHz for the settings that cover 12 MHz |
+| C, run 2 | `winner_recheck_failed` | envelope 128 against a limit of 127 on one setting |
+
+The width comes in 625 kHz steps with a few percent of noise and the winner is
+by construction a setting near its limit, so a recheck under the limit is
+normal. One failed recheck of any class discarded all four classes. Host model
+with the production width, bandwidth and quiet functions and board B's 122
+logged widths: **82 of 160 sweeps discarded**; with the next candidate per
+class (up to 6), 0 of 160.
+
+**Changes.** A rejected winner makes way for the next measured setting of its
+class; only NORMAL is required, another class without a verified setting stays
+on the base map. A setting with more than 1 cell of DC gets a DC search, the
+pair is held for the rest of the sweep (at most 24 searches), and the windows
+are taken again; the quiet-channel test does the same for `dc_rails`. Stored
+calibrations stay valid: a board with a wide NORMAL (`T`) needs one full
+calibration. Expected effect: reliability; the base map a failed board falls
+back to measured 14.0 / 14.4 / 15.5 MHz for NORMAL on three boards.
+
 ## The gain write leaves the DC hold (2026-12-28, static analysis + host; no board result)
 
 C5VRX by Twotoz and the C5VRX contributors. Implements step 2 of

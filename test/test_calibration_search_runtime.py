@@ -176,14 +176,18 @@ typedef struct {int code;unsigned skirt;bool bw20;} rf_filter_t;
 #define pdMS_TO_TICKS(x) (x)
 static unsigned s_cal_total, s_cal_done, waits, full, screen;
 static unsigned test_width=12000,test_nbw=12000,test_sw=12000,test_sn=12000;
-static bool applied=true,copied=true,carrier_input,dc_rails;
+static bool applied=true,copied=true,carrier_input,dc_rails,dc_fixable;
+static unsigned s_sweep_searches=2,holds,searches;
+static int dc_offset;
+static void dco_sweep_hold(void) {++holds;}
+static bool dco_sweep_search(void) {++searches;if(dc_fixable){dc_offset=0;dc_rails=false;}return dc_fixable;}
 static void cal_status(void) {}
 static void vTaskDelay(unsigned n) {waits+=n;}
 static bool rf_set_filter(rf_filter_t f) {(void)f;return applied;}
 static bool noise_collect(cal_noise_t *a, unsigned n) {
     if(!copied)return false;
     a->got=n;a->env_sum=(carrier_input ? 1000u : 100u)*n;
-    a->rails=a->lo_i=dc_rails ? n*256u : 0;
+    a->rails=a->lo_i=dc_rails ? n*256u : 0;a->sum_i=dc_offset*(int)n*256;
     /* Construct a 64-bin rectangular PSD with known width/NBW. The test
      * below uses helper substitutions only at the FFT summary boundary. */
     if(n==24)++screen;else ++full;
@@ -218,6 +222,16 @@ int main(void) {
     fault=false;
     assert(measure_setting(f,&w,&n,&q,&c,best,&fault) && !c && !q && !w && !n && !fault);
     assert(measure_setting(f,&w,&n,&q,&c,NULL,NULL) && !c && !q && !w && !n);
+    /* Out of searches, or a search that fails: the old result stands. */
+    assert(searches==2 && !s_sweep_searches);
+    /* A correctable DC is searched once, and the windows are taken again. */
+    s_sweep_searches=2;searches=0;carrier_input=false;dc_fixable=true;
+    test_sw=test_width=test_sn=test_nbw=12000;
+    assert(measure_setting(f,&w,&n,&q,&c,NULL,NULL) && searches==1 && q && n==12000 && !c);
+    dc_offset=3;                       /* 1.5 cells, no rails */
+    assert(measure_setting(f,&w,&n,&q,&c,best,&fault) && searches==2 && q);
+    dc_offset=1;s_sweep_searches=2;    /* 0.5 cells: left alone */
+    assert(measure_setting(f,&w,&n,&q,&c,best,&fault) && searches==2 && holds>6);
     puts("PASS: production filter rejects are ineligible, contenders/boundaries get 96 windows, discrepancy/failed copies/carrier gates");
 }
 ''')
