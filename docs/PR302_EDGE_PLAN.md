@@ -71,6 +71,9 @@ Design, without guessing a register mapping:
 - Order of the words: going down, gain words before DC; going up, DC first.
   Step 1's captures decide whether that matters.
 
+Status 2026-12-28: implemented, host-tested, not yet on a board (FINDINGS "The
+gain write leaves the DC hold"). Console `K` is step 1's capture for one write.
+
 EXPERIMENTAL item `GAIN WRITE: VENDOR / DIRECT`, default VENDOR, logged per
 second like the other items. Host tests: cache validity across retune and
 filter change, fallback on readback mismatch, the tracked index after a

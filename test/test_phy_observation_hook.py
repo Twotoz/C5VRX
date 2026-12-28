@@ -30,6 +30,9 @@ static unsigned locks,hooks,writes;
 static bool notified,held=true;
 static uint8_t s_gain=50;
 static void (*s_post_gain_hook)(uint8_t);
+static bool (*s_direct_gain_hook)(uint8_t,uint8_t);
+static unsigned directs;
+static bool direct(uint8_t from,uint8_t to){assert(locks&&notified&&from==51&&to==52);++directs;return true;}
 static void *xSemaphoreCreateRecursiveMutexStatic(int *p){return p;}
 static int xSemaphoreTakeRecursive(void *p,int timeout){(void)timeout;assert(p);++locks;return 1;}
 static int xSemaphoreGiveRecursive(void *p){assert(p&&locks);--locks;return 1;}
@@ -53,8 +56,12 @@ int main(void){
  assert(!phy_try_actuator(0)&&!locks&&hooks==1);
  assert(rf_set_gain(50,1)&&hooks==1&&!writes); /* same held state: no mutation */
  assert(rf_set_gain(51,1)&&hooks==2&&writes==1&&s_gain==51&&!locks);
+ /* A direct write replaces release, force and hold; the invalidation stays first. */
+ notified=false;held=true;s_direct_gain_hook=direct;
+ assert(rf_set_gain(52,1)&&hooks==3&&directs==1&&writes==1&&held&&s_gain==52&&!locks);
+ s_direct_gain_hook=NULL;
  notified=false;phy_set_observation_hook(NULL);
- phy_begin();phy_end();assert(hooks==2&&!locks);
+ phy_begin();phy_end();assert(hooks==3&&!locks);
  puts("PASS: PHY outer/nested ownership and pre-gain observation invalidation");
 }
 '''

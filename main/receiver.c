@@ -18,6 +18,7 @@
 #include "phase8_gain_lut.h"
 #include "phy.h"
 #include "rf.h"
+#include "snapshot.h"
 #include "strong_lane.h"
 
 direct_gain_t s_gain;
@@ -44,9 +45,9 @@ static esp_timer_handle_t s_gain_timer;
 static TaskHandle_t s_observer, s_sentinel;
 static volatile uint8_t s_gain_mode = GAIN_MODE_DEFAULT;
 
-/* Menu/console cycle: LEVEL (the default), KEEL (KEEL-1), RSSI, MAX, then
+/* Menu/console cycle: LEVEL (the default), FAST, KEEL (KEEL-1), RSSI, MAX, then
  * fixed G78 down to G24. */
-static const uint8_t s_gain_modes[] = {GAIN_MODE_LEVEL, GAIN_MODE_AUTO, GAIN_MODE_RSSI, GAIN_MODE_MAX,
+static const uint8_t s_gain_modes[] = {GAIN_MODE_LEVEL, GAIN_MODE_FAST, GAIN_MODE_AUTO, GAIN_MODE_RSSI, GAIN_MODE_MAX,
                                        78, 72, 66, 60, 54, 48, 42, 36, 30, 24};
 
 uint8_t receiver_gain_mode(void) { return s_gain_mode; }
@@ -77,6 +78,7 @@ const char *receiver_gain_mode_name(uint8_t mode, char *buf, unsigned size)
 {
     if (mode == GAIN_MODE_AUTO) return "KEEL";
     if (mode == GAIN_MODE_LEVEL) return "LEVEL";
+    if (mode == GAIN_MODE_FAST) return "FAST";
     if (mode == GAIN_MODE_RSSI) return "RSSI";
     if (mode == GAIN_MODE_MAX) return "MAX";
     snprintf(buf, size, "G%u", mode);
@@ -132,7 +134,7 @@ static uint8_t pair_decision(const dg_observation_t *o)
  * startup noise map (s_gain_th, below). Re-bound on a mode change, a
  * retune/scan/calibration (s_control_epoch) and a new gain table, so the
  * level history never spans two channels or two gain models. */
-static union { agc_level_t level; agc_rssi_t rssi; } s_agc;   /* one model at a time */
+static union { agc_level_t level; agc_rssi_t rssi; agc_fast_t fast; } s_agc;   /* one model at a time */
 static uint8_t s_agc_mode;
 static uint32_t s_agc_control = UINT32_MAX;
 static unsigned s_agc_rows = UINT_MAX;
@@ -177,7 +179,7 @@ static uint8_t agc_decision(uint8_t mode, const dg_observation_t *o)
 {
     const arc_gain_table_t *t = rf_gain_table();
     const uint32_t map_x16 = s_map_noise_top_x16, bound_x16 = s_agc_noise_x16;
-    const bool noise_moved = mode == GAIN_MODE_LEVEL && s_agc_mode == GAIN_MODE_LEVEL && map_x16 &&
+    const bool noise_moved = (mode == GAIN_MODE_LEVEL || mode == GAIN_MODE_FAST) && s_agc_mode == mode && map_x16 &&
                              (map_x16 * 4u > bound_x16 * 5u || map_x16 * 5u < bound_x16 * 4u);
     if (mode != s_agc_mode || s_agc_control != s_control_epoch || s_agc_rows != s_gain_rows_measured || noise_moved) {
         const float n = map_x16 ? map_x16 / 16.0f :
@@ -190,15 +192,17 @@ static uint8_t agc_decision(uint8_t mode, const dg_observation_t *o)
             agc_level_options(&s_agc.level, experimental_get(EXP_FOLD_RADIUS), mem == 1 ? 300000u : mem == 2 ? 1000000u : 0,
                               target == 1 ? -3 : target == 2 ? 3 : 0, experimental_get(EXP_LEVEL_RELEASE));
         }
+        else if (mode == GAIN_MODE_FAST) agc_fast_reset(&s_agc.fast, s_gain.model_db_q8, t->max_index, (uint16_t)(n * 16.0f));
         else agc_rssi_reset(&s_agc.rssi, s_gain.model_db_q8, t->max_index);
         s_agc_mode = mode;
         s_agc_control = s_control_epoch;
         s_agc_rows = s_gain_rows_measured;
         printf("AGC model=%s bound top=G%u noise_top=%.2f cells2 noise_src=%s homes_from=G%u rows_measured=%u\n",
-               mode == GAIN_MODE_LEVEL ? "LEVEL" : "RSSI", t->max_index, (double)n,
+               mode == GAIN_MODE_LEVEL ? "LEVEL" : mode == GAIN_MODE_FAST ? "FAST" : "RSSI", t->max_index, (double)n,
                map_x16 ? "map" : s_gain_th[t->max_index] > 0.0f ? "gtab" : "default",
-               mode == GAIN_MODE_LEVEL ? s_agc.level.top_index : t->max_index, s_gain_rows_measured);
+               mode == GAIN_MODE_LEVEL ? s_agc.level.top_index : mode == GAIN_MODE_FAST ? s_agc.fast.top_index : t->max_index, s_gain_rows_measured);
     }
+    if (mode == GAIN_MODE_FAST) return agc_fast_tick(&s_agc.fast, o, s_current_gain);
     return mode == GAIN_MODE_LEVEL ? agc_level_tick(&s_agc.level, o, s_current_gain, o->observed_us)
                                    : agc_rssi_tick(&s_agc.rssi, o, s_current_gain, o->observed_us);
 }
@@ -265,7 +269,7 @@ static uint8_t gain_decision(const dg_observation_t *o)
         }
     }
     if (s_pair_active) return pair_decision(o);
-    if (mode == GAIN_MODE_AUTO || mode == GAIN_MODE_LEVEL || mode == GAIN_MODE_RSSI) {
+    if (receiver_gain_mode_auto(mode)) {
         const uint8_t t = mode == GAIN_MODE_AUTO ? dg_tick(&s_gain, o) : agc_decision(mode, o);
         if (strong_allowed(mode) && rf_lane() == RF_LANE_ULTRAFINE &&
             strong_lane_tick(&s_strong, strong_lane_no_room(s_current_gain, t), agc_folded(o),
@@ -449,6 +453,40 @@ void receiver_set_gain(uint8_t gain)
  * core wanted another gain: 947 refusals in a 4-minute walk (session 32)
  * and no way to tell who held the PHY. */
 static uint32_t s_refuse[6];   /* generation, busy, control, inactive, actuator lock, rf_set_gain */
+/* Duration of the gain writes by path (T: GAIN_WRITE): 0 vendor, 1 direct. */
+static uint32_t s_write_n[2], s_write_sum_us[2], s_write_max_us[2];
+static uint32_t gain_direct_count(void)
+{
+    uint32_t count[PHY_GAIN_DIRECT_RESULTS];
+    (void)phy_gain_direct_status(count);
+    return count[PHY_GAIN_DIRECT_OK];
+}
+
+bool receiver_gain_write_capture(uint8_t *raw, gain_write_capture_t *out)
+{
+    const uint8_t from = s_current_gain;
+    if (!receiver_active() || from < 33u || esp_timer_get_time() - s_last_gain_write_us < 500) return false;
+    /* The lease keeps every other gain writer out until the row is back. */
+    const uint32_t phy = phy_generation();
+    if (!phy_try_actuator_wait(phy, 1)) return false;
+    if (from != s_current_gain) { phy_end_actuator(); return false; }
+    const uint32_t direct = gain_direct_count();
+    const int64_t t0 = esp_timer_get_time();
+    bool ok = rf_set_gain((uint8_t)(from - 3u), phy);
+    const int64_t t1 = esp_timer_get_time();
+    const bool was_direct = gain_direct_count() != direct;
+    int64_t end = 0;
+    ok = ok && copy_snapshot_at_boundary(raw, &end);
+    const bool back = rf_set_gain(from, phy);
+    s_last_gain_write_us = esp_timer_get_time();   /* a window the observer took meanwhile is stale */
+    ++s_gain_epoch;
+    phy_end_actuator();
+    if (!back) printf("GAIN_WRITE bench: G%u not restored\n", from);
+    *out = (gain_write_capture_t){.from = from, .to = (uint8_t)(from - 3u), .direct = was_direct,
+        .write_at = (int)C5V4_LEVEL_SAMPLE_BYTES - (int)(end - t0) * (int)(IQ_RATE_HZ / 1000000u), .write_us = (int)(t1 - t0)};
+    return ok && back && out->write_at >= 0;
+}
+
 static void apply_target(uint8_t target, uint32_t control, uint32_t phy)
 {
     /* Every refused write puts the core back on the real gain: left ahead of
@@ -484,7 +522,17 @@ static void apply_target(uint8_t target, uint32_t control, uint32_t phy)
         return;
     }
     /* A busy or changed PHY must not leave software ahead of hardware. */
-    if (!rf_set_gain(target, phy)) {
+    const uint32_t direct = gain_direct_count();
+    const int64_t write_t0 = esp_timer_get_time();
+    const bool written = rf_set_gain(target, phy);
+    const uint32_t write_us = (uint32_t)(esp_timer_get_time() - write_t0);
+    if (written) {
+        const unsigned path = gain_direct_count() != direct;
+        ++s_write_n[path];
+        s_write_sum_us[path] += write_us;
+        if (write_us > s_write_max_us[path]) s_write_max_us[path] = write_us;
+    }
+    if (!written) {
         ++s_refuse[5];
         dg_sync_applied(&s_gain, s_current_gain, (uint64_t)esp_timer_get_time());
         phy_end_actuator();
@@ -1220,6 +1268,8 @@ void receiver_print(void)
                (unsigned long)s_agc.level.decisions, (unsigned long)s_agc.level.moves, (unsigned long)s_agc.level.folds,
                (unsigned long)s_agc.level.learned, (unsigned long)s_agc.level.jumps, (unsigned long)s_fold_taken,
                (unsigned long)s_fold_rejected, (unsigned long)s_fold_noisy, (unsigned)agc_level_fold_radius_used());
+    else if (s_gain_mode == GAIN_MODE_FAST)
+        printf("AGC model=FAST moves=%lu folds=%lu (agc.c)\n", (unsigned long)s_agc.fast.moves, (unsigned long)s_agc.fast.folds);
     else if (s_gain_mode == GAIN_MODE_RSSI)
         printf("AGC model=RSSI moves=%lu folds=%lu (agc.c)\n", (unsigned long)s_agc.rssi.moves,
                (unsigned long)s_agc.rssi.folds);
@@ -1263,6 +1313,19 @@ void receiver_print(void)
         printf("GAIN_TABLE_HW checked=%u match=%u first_bad=%d (reconstructed RF/BB/fine tuples against the PHY's AGC "
                "memory at boot; checked=0: not checked)\n", checked, match, first_bad);
     }
+    {
+        uint32_t d[PHY_GAIN_DIRECT_RESULTS];
+        const unsigned rows = phy_gain_direct_status(d);
+        printf("GAIN_WRITE mode=%s vendor=%lu/%luus/max%lu direct=%lu/%luus/max%lu rows=%u not_held=%lu unknown_row=%lu "
+               "other_stage=%lu live_differs=%lu readback=%lu disabled=%lu (count/mean/max per path, then why DIRECT left "
+               "a write to the vendor path)\n", experimental_get(EXP_GAIN_WRITE) ? "DIRECT" : "VENDOR",
+               (unsigned long)s_write_n[0], (unsigned long)(s_write_n[0] ? s_write_sum_us[0] / s_write_n[0] : 0),
+               (unsigned long)s_write_max_us[0], (unsigned long)s_write_n[1],
+               (unsigned long)(s_write_n[1] ? s_write_sum_us[1] / s_write_n[1] : 0), (unsigned long)s_write_max_us[1], rows,
+               (unsigned long)d[PHY_GAIN_DIRECT_NOT_HELD], (unsigned long)d[PHY_GAIN_DIRECT_UNKNOWN_ROW],
+               (unsigned long)d[PHY_GAIN_DIRECT_OTHER_STAGE], (unsigned long)d[PHY_GAIN_DIRECT_LIVE_DIFFERS],
+               (unsigned long)d[PHY_GAIN_DIRECT_READBACK], (unsigned long)d[PHY_GAIN_DIRECT_DISABLED]);
+    }
     printf("GAIN_REFUSED generation=%lu busy=%lu control=%lu inactive=%lu actuator_lock=%lu rf_set_gain=%lu (writes the core wanted but the PHY did not take, by reason)\n",
            (unsigned long)s_refuse[0], (unsigned long)s_refuse[1], (unsigned long)s_refuse[2], (unsigned long)s_refuse[3],
            (unsigned long)s_refuse[4], (unsigned long)s_refuse[5]);
@@ -1278,7 +1341,7 @@ void receiver_print(void)
            "obs_windows=%lu obs_us_max=%lu\n",
            s_paused ? "paused" :
            s_gain_mode == GAIN_MODE_AUTO ? "keel1" : s_gain_mode == GAIN_MODE_LEVEL ? "level" :
-           s_gain_mode == GAIN_MODE_RSSI ? "rssi" : "manual",
+           s_gain_mode == GAIN_MODE_FAST ? "fast" : s_gain_mode == GAIN_MODE_RSSI ? "rssi" : "manual",
            receiver_gain_mode_name(s_gain_mode, mode, sizeof(mode)),
            s_current_gain, (unsigned)s_gain.state, s_obs_p50, s_obs_p95, s_obs_coherence, s_obs_env_ratio_x100,
            (unsigned)s_obs_stuck, receiver_obs_cn_x10(),

@@ -1,5 +1,16 @@
 # C5VRX research ledger (C5VRX-1 to C5VRX-5)
 
+## Direct gain write inside the DC hold (2026-12-28, host only)
+
+Extends the PBUS debug-mode DC hold (after ESPARGOS esp-sdr's bank-2
+correction), `phy_dco_try_pair` and the plan in `docs/PR302_EDGE_PLAN.md`.
+Tap unchanged: MODEM_DIAG Q4/I4 at RX40, raw 32 KiB ring, two lookups, unique
+CVBS20 as [D,D] at TX40; no CPU in the sample path. EXPERIMENTAL > GAIN WRITE,
+default VENDOR. Evidence: libphy disassembly and host tests on a PBUS model; no
+board measurement. Remove it if raw IQ across a write (console `K`) shows no
+shorter disturbance than the vendor path. See docs/FINDINGS.md "The gain write
+leaves the DC hold".
+
 ## Hardware experiment FPGA_IQ: raw Q4/I4 to an FPGA (2026-11-16)
 
 Operator request: a hardware experiment build without the resistor DAC that

@@ -28,6 +28,7 @@ Implemented runtime items in addition to the table below:
 | LEVEL RELEASE | NORMAL / SLOW / FAST | Slow histogram decay Q8 250 / 253 / 244; fast jump detection and overload handling stay active. |
 | GAIN RATE | 0 / 5 / 20 ms | Minimum between upward writes only; emergency downward writes bypass it. |
 | GAIN CAP | G83 / G79 / G75 | Limit automatic/live writes to the smaller of the chosen cap and the actual table maximum; explicit calibration owners retain their gain access. |
+| GAIN WRITE | VENDOR / DIRECT | DIRECT changes gain inside one RF stage without leaving the DC hold (no G50 excursion, no chip DC); anything else takes the vendor path. Not board-tested yet. |
 | LOG CADENCE | 1 s / 5 s / OFF | Sample one second in every 1/5 seconds. OFF suspends automatic logger flash flushes and snapshots; settings changes can still write NVS. |
 
 | Item | Values (default first) | Applies | Where it lives now |

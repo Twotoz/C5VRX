@@ -483,3 +483,74 @@ uint8_t agc_rssi_tick(agc_rssi_t *a, const dg_observation_t *o, uint8_t current,
     if (to != current) ++a->moves;
     return to;
 }
+
+/* ---- FAST ---- */
+#ifndef FAST_ATTACK
+#define FAST_ATTACK 2                     /* 1/n of the step per window (~0.2 ms), level rising */
+#endif
+#ifndef FAST_RELEASE
+#define FAST_RELEASE 32                   /* the same, level falling: ~6 ms */
+#endif
+#ifndef FAST_TARGET_Q8
+#define FAST_TARGET_Q8 3750               /* carrier power 14.6 dB cells^2: radius 5.4 cells, the least grain */
+#endif
+#ifndef FAST_DEADBAND_Q8
+#define FAST_DEADBAND_Q8 (3 * 256)        /* 1.5 dB wrote three times as often for 0.4 points */
+#endif
+/* Inside the dead band a steady carrier may sit 3 dB off the target, where the
+ * decoder is grainier (docs/FINDINGS.md "LEVEL radius"): an error of more than
+ * a row step that lasts this many windows (~20 ms) is taken out too, once per
+ * dead-band move: with a wrong model gain two rows would swap for ever. */
+#ifndef FAST_CENTER_Q8
+#define FAST_CENTER_Q8 (192)              /* 0.75 dB */
+#endif
+#ifndef FAST_CENTER_WINDOWS
+#define FAST_CENTER_WINDOWS 100u
+#endif
+#define FAST_FOLD_OVER_Q8 (3 * 256)       /* a folded carrier reads low */
+#define FAST_LEVEL_MIN_Q8 (-40 * 256)
+
+void agc_fast_reset(agc_fast_t *a, const int16_t row_db_q8[DG_STATES], uint8_t max_index, uint16_t noise_top_x16)
+{
+    memset(a, 0, sizeof(*a));
+    a->max_index = max_index;
+    for (unsigned k = 0; k <= max_index; ++k) {
+        a->rel_q8[k] = (int16_t)(row_db_q8[k] - row_db_q8[max_index]);
+        const float n = noise_top_x16 * powf(10.0f, a->rel_q8[k] / 2560.0f);
+        a->noise_x16[k] = (uint16_t)(n < 1.0f ? 1.0f : n > 65535.0f ? 65535.0f : n);
+    }
+    a->top_index = max_index;
+    while (a->top_index > 0 && a->noise_x16[a->top_index] > s_top_noise_x16) --a->top_index;
+    a->level_q8 = FAST_LEVEL_MIN_Q8;
+}
+
+uint8_t agc_fast_tick(agc_fast_t *a, const dg_observation_t *o, uint8_t current)
+{
+    if (current > a->max_index) return current;
+    const uint32_t noise = a->noise_x16[current];
+    uint32_t c = o->pwr_x16 > noise ? o->pwr_x16 - noise : 0;
+    if (c < noise / 50u + 1u) c = noise / 50u + 1u;
+    int level = agc_db_q8(c) - agc_db_q8(16) - a->rel_q8[current];
+    if (agc_folded(o)) {
+        ++a->folds;
+        if (c >= 2u * noise) level += FAST_FOLD_OVER_Q8;
+    }
+    const int step = level - a->level_q8;
+    a->level_q8 += step > 0 ? step / FAST_ATTACK : step / FAST_RELEASE;
+    const int want = FAST_TARGET_Q8 - a->level_q8;   /* row gain relative to the table maximum */
+    uint8_t best = a->top_index;
+    if (want < a->rel_q8[a->top_index]) {
+        const int off = abs(want - a->rel_q8[current]);
+        if (current <= a->top_index && off < FAST_DEADBAND_Q8) {
+            if (off < FAST_CENTER_Q8 || a->centered) a->off_windows = 0;
+            else ++a->off_windows;
+            if (a->off_windows < FAST_CENTER_WINDOWS) return current;
+            a->centered = true;
+        } else a->centered = false;
+        for (unsigned k = 2; k <= a->top_index; ++k)
+            if (abs(a->rel_q8[k] - want) < abs(a->rel_q8[best] - want)) best = (uint8_t)k;
+    }
+    a->off_windows = 0;
+    a->moves += best != current;
+    return best;
+}

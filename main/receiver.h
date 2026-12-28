@@ -160,6 +160,7 @@ void receiver_print_map(void);   /* console M: GAINMAP line */
  * (calibration, scan) still write and the mode returns after. The codes
  * are stored (prefs) and logged (flight log), so they keep their values. */
 #define GAIN_MODE_AUTO  0u
+#define GAIN_MODE_FAST  252u   /* agc.h: the bare AGC, meant for GAIN WRITE = DIRECT */
 #define GAIN_MODE_RSSI  253u
 #define GAIN_MODE_LEVEL 254u
 #define GAIN_MODE_MAX   255u
@@ -171,7 +172,7 @@ void receiver_print_map(void);   /* console M: GAINMAP line */
 /* A mode with an automatic controller (not a fixed gain). */
 static inline bool receiver_gain_mode_auto(uint8_t mode)
 {
-    return mode == GAIN_MODE_AUTO || mode == GAIN_MODE_LEVEL || mode == GAIN_MODE_RSSI;
+    return mode == GAIN_MODE_AUTO || mode == GAIN_MODE_LEVEL || mode == GAIN_MODE_RSSI || mode == GAIN_MODE_FAST;
 }
 uint8_t receiver_gain_mode(void);
 unsigned receiver_strong_lane(void);   /* STRONG LANE steps in use: 0 none, 1 fine, 2 coarse (strong_lane.h) */
@@ -245,6 +246,7 @@ unsigned calibration_dc_needed(char *buf, size_t size);
 bool calibration_dc_full_recommended(void);
 void calibration_print(void);
 void dco_post_gain(uint8_t gain);
+bool dco_direct_gain(uint8_t from, uint8_t to);   /* rf_set_direct_gain_hook */
 /* Chain state for the diagnostics (no side effects). */
 const char *calibration_filter_result(void);
 int calibration_filter_class_mhz(void);
@@ -258,6 +260,10 @@ bool receiver_noise_learned(void);
  * highest row whose receiver noise does not fold (agc.h LEVEL_TOP_NOISE_MAX_X16). */
 uint8_t receiver_gain_top(void);
 void receiver_pair_sweep_toggle(void);   /* bench, console Q */
+/* Bench, console K: the IQ across one live gain write (three rows down and
+ * back). raw: copy_snapshot size. False: refused, nothing captured. */
+typedef struct { uint8_t from, to; bool direct; int write_at, write_us; } gain_write_capture_t;
+bool receiver_gain_write_capture(uint8_t *raw, gain_write_capture_t *out);
 #include "cn_auto.h"
 cna_reading_t receiver_cn_reading(void);   /* C/N-AUTO: value, confidence, source */
 void receiver_cn_noise_store(uint8_t row, float cells2);   /* startup noise map (calibration_dc.c) */
