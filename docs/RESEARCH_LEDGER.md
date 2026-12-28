@@ -1,5 +1,18 @@
 # C5VRX research ledger (C5VRX-1 to C5VRX-5)
 
+## Filter calibration fallback and the 5 GHz RX tuning word (2026-12-29, host only)
+
+Extends the C5VRX-5 filter sweep by Twotoz and the C5VRX contributors. Tap and
+sample path unchanged. A class whose best setting fails its recheck now takes
+its next candidate, instead of discarding the whole sweep, and a setting with a
+large DC offset gets a DC search first. Evidence: host tests and a Monte Carlo
+on the production functions; no board measurement. See docs/FINDINGS.md "Filter
+calibration lost on one failed recheck".
+
+The same session read libphy for untried receive controls. One is left: the
+frequency-dependent word on PBUS block 7, bank 2. Disassembly only, nothing in
+the firmware changes it. See docs/PHY_BIAS_CODE_AUDIT.md "RX tuning word".
+
 ## Direct gain write inside the DC hold (2026-12-28, host only)
 
 Extends the PBUS debug-mode DC hold (after ESPARGOS esp-sdr's bank-2

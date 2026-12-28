@@ -101,6 +101,35 @@ spur in raw IQ. Only then test a targeted coefficient with saved-state
 restore. A useful result must suppress that spur without removing FM
 content. These controls cannot be assumed to cancel broadband thermal noise.
 
+## RX tuning word (PBUS block 7, bank 2), added 2026-12-29
+
+Same pinned library. `phy_get_rx_pbus_freq` builds one word per frequency bin
+as `(a << 5) | b | 8`, with both tables fixed in the code:
+
+| Up to MHz | 5240 | 5320 | 5560 | 5640 | 5755 | 5835 | above |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| a | 7 | 7 | 6 | 6 | 5 | 4 | 4 |
+| b | 3 | 2 | 2 | 1 | 1 | 0 | 0 |
+| word | 0xeb | 0xea | 0xca | 0xc9 | 0xa9 | 0x88 | 0x88 |
+
+- A code that falls as the frequency rises fits a capacitor bank tuning the
+  5 GHz receive input. That function is inferred, not confirmed.
+- No calibration result enters the word: every chip gets the same value.
+- The last two bins are equal, so there is no further step up to 5945 MHz.
+- `phy_set_rx_pbus_freq` writes it on every retune, and `phy_set_pbus_mem_5g`
+  puts it in the RX sequencer memory. Both follow the tuned FPV frequency.
+- A non-zero halfword at `phy_param+0x2b0` replaces the table in both paths.
+  Nothing else in the library references that halfword.
+- The DC hold does not force block 7. Which word is live during a hold has not
+  been read on a board.
+
+A bench sweep needs a fixed VTX signal, fixed gain and C/N per word: noise alone
+cannot separate gain from sensitivity. Expected effect: unknown.
+
+Block 8 bank 1 has no unused higher step: the vendor's own RX-on path uses
+0x1e7 (487), the code the top RF stage already has. Block 8 bank 2 is the
+constant 0x114 in every 5 GHz receive path; its meaning is unknown.
+
 ## Outcome
 
 The analysis corrects the earlier claim that these names establish LNA
