@@ -1,5 +1,6 @@
-# Name,   Type, SubType, Offset,  Size, Flags
-nvs,data,nvs,0x9000,0x6000,
-phy_init,data,phy,0xF000,0x1000,
-factory,app,factory,0x10000,0x258000,
-flightlog,data,0x99,0x268000,0x198000,
+# Name,   Type, SubType, Offset,   Size,     Flags
+# Ends at 0x400000: fits a 4 MB flash.
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x258000,
+flightlog,data, 0x99,    0x268000, 0x198000,
