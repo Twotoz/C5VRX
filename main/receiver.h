@@ -153,25 +153,25 @@ void output_auto_print(void);                   /* T: OUTPUT_AUTO (control.c) */
 void receiver_set_gain(uint8_t gain);
 void receiver_print(void);
 void receiver_print_map(void);   /* console M: GAINMAP line */
-/* Gain mode: GAIN_MODE_LEVEL (agc.h, the measured-quality AGC, the
- * default), GAIN_MODE_AUTO (KEEL-1, gain.c; shown as KEEL), GAIN_MODE_RSSI
+/* Gain mode: GAIN_MODE_FAST (agc.h, the bare AGC, the default),
+ * GAIN_MODE_LEVEL (agc.h, the measured-quality AGC), GAIN_MODE_AUTO (KEEL-1, gain.c; shown as KEEL), GAIN_MODE_RSSI
  * (agc.h, a baseline), GAIN_MODE_MAX (table maximum) or a fixed gain index
  * 20..max. Fixed modes skip the controller entirely; paused owners
  * (calibration, scan) still write and the mode returns after. The codes
  * are stored (prefs) and logged (flight log), so they keep their values. */
 #define GAIN_MODE_AUTO  0u
+#define GAIN_MODE_FAST  252u   /* agc.h: the bare AGC, meant for GAIN WRITE = DIRECT */
 #define GAIN_MODE_RSSI  253u
 #define GAIN_MODE_LEVEL 254u
 #define GAIN_MODE_MAX   255u
-/* The boot mode without saved prefs, and after MAX or a fixed gain: LEVEL
- * (operator decision 2026-10-27, docs/FINDINGS.md "LEVEL on the measured
- * demod quality": KEEL-1 wrote 10-30 times a second on a strong signal and
- * kept writing on noise at the edge). */
-#define GAIN_MODE_DEFAULT GAIN_MODE_LEVEL
+/* The boot mode without saved prefs, and after MAX or a fixed gain: FAST with
+ * GAIN WRITE = DIRECT (operator decision 2026-12-30, before a board result;
+ * LEVEL was the default from 2026-10-27). */
+#define GAIN_MODE_DEFAULT GAIN_MODE_FAST
 /* A mode with an automatic controller (not a fixed gain). */
 static inline bool receiver_gain_mode_auto(uint8_t mode)
 {
-    return mode == GAIN_MODE_AUTO || mode == GAIN_MODE_LEVEL || mode == GAIN_MODE_RSSI;
+    return mode == GAIN_MODE_AUTO || mode == GAIN_MODE_LEVEL || mode == GAIN_MODE_RSSI || mode == GAIN_MODE_FAST;
 }
 uint8_t receiver_gain_mode(void);
 unsigned receiver_strong_lane(void);   /* STRONG LANE steps in use: 0 none, 1 fine, 2 coarse (strong_lane.h) */
@@ -245,6 +245,7 @@ unsigned calibration_dc_needed(char *buf, size_t size);
 bool calibration_dc_full_recommended(void);
 void calibration_print(void);
 void dco_post_gain(uint8_t gain);
+bool dco_direct_gain(uint8_t from, uint8_t to);   /* rf_set_direct_gain_hook */
 /* Chain state for the diagnostics (no side effects). */
 const char *calibration_filter_result(void);
 int calibration_filter_class_mhz(void);
@@ -258,6 +259,10 @@ bool receiver_noise_learned(void);
  * highest row whose receiver noise does not fold (agc.h LEVEL_TOP_NOISE_MAX_X16). */
 uint8_t receiver_gain_top(void);
 void receiver_pair_sweep_toggle(void);   /* bench, console Q */
+/* Bench, console K: the IQ across one live gain write (three rows down and
+ * back). raw: copy_snapshot size. False: refused, nothing captured. */
+typedef struct { uint8_t from, to; bool direct; int write_at, write_us; } gain_write_capture_t;
+bool receiver_gain_write_capture(uint8_t *raw, gain_write_capture_t *out);
 #include "cn_auto.h"
 cna_reading_t receiver_cn_reading(void);   /* C/N-AUTO: value, confidence, source */
 void receiver_cn_noise_store(uint8_t row, float cells2);   /* startup noise map (calibration_dc.c) */
@@ -351,7 +356,9 @@ void settings_save_output(unsigned level); /* only after verified output applica
  * FILTER choice, GAIN model and PHY FILT mode. Only the automatic gain
  * models are kept: MAX and fixed gains still return to AUTO at boot (a
  * forgotten fixed gain costs range without a sign, 2026-10-20). */
-#define SETTINGS_PREFS_VERSION 1u
+/* 2 (2026-12-30): FAST became the default. Version 1 always stored the mode, so
+ * its LEVEL cannot tell the default from a choice: it starts on the new default. */
+#define SETTINGS_PREFS_VERSION 2u
 typedef struct { uint8_t version; int8_t filter_select; uint8_t gain_mode, dfilt_mode; } settings_prefs_t;
 bool settings_prefs_load(settings_prefs_t *p);
 void settings_prefs_store(const settings_prefs_t *p);   /* written only when changed */

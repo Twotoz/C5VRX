@@ -26,7 +26,9 @@ void settings_load(void);
 void settings_save(void);
 void settings_save_output(unsigned);
 void receiver_set_gain_mode(uint8_t mode, bool save);
-#define SETTINGS_PREFS_VERSION 1u
+#define SETTINGS_PREFS_VERSION 2u
+#define GAIN_MODE_LEVEL 254u
+#define GAIN_MODE_DEFAULT 252u
 typedef struct { uint8_t version; int8_t filter_select; uint8_t gain_mode, dfilt_mode; } settings_prefs_t;
 bool settings_prefs_load(settings_prefs_t *p);
 void settings_prefs_store(const settings_prefs_t *p);
@@ -164,7 +166,14 @@ int main(void) {
     settings_prefs_store(&p); assert(writes == 1);
     p.dfilt_mode = 8; settings_prefs_store(&p); assert(writes == 2);
     assert(settings_prefs_load(&q) && q.dfilt_mode == 8 && q.filter_select == 1 && q.gain_mode == 254);
-    const unsigned char future[] = {2, 1, 0, 12}; seed(4, future, sizeof(future));
+    /* Version 1 stored its default LEVEL with every choice: it moves to FAST
+     * once; the other models and fields stay. LEVEL chosen since is kept. */
+    const unsigned char v1_level[] = {1, 2, 254, 8}; seed(4, v1_level, sizeof(v1_level));
+    assert(settings_prefs_load(&q) && q.version == 2 && q.gain_mode == 252 && q.filter_select == 2 && q.dfilt_mode == 8);
+    q.gain_mode = 254; settings_prefs_store(&q); assert(settings_prefs_load(&q) && q.gain_mode == 254);
+    const unsigned char v1_keel[] = {1, 1, 0, 12}; seed(4, v1_keel, sizeof(v1_keel));
+    assert(settings_prefs_load(&q) && q.gain_mode == 0);
+    const unsigned char future[] = {3, 1, 0, 12}; seed(4, future, sizeof(future));
     assert(!settings_prefs_load(&q));
     puts("PASS: actual settings.c output save/reboot, legacy compatibility, invalid data, wear and NVS failures");
     return 0;

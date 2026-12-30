@@ -664,7 +664,9 @@ btnFlash.addEventListener('click', async () => {
 
     await esploader.writeFlash({
       fileArray,
-      flashSize: '8MB',
+      // The bootloader header keeps the size it was built for: 4 MB since PR #328,
+      // 8 MB in older releases, whose partition table does not fit in 4 MB.
+      flashSize: 'keep',
       flashMode: 'dio',
       flashFreq: '80m',
       eraseAll: chkEraseAll.checked,

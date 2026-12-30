@@ -1,5 +1,102 @@
 # C5VRX-5 findings
 
+## Filter calibration lost on one failed recheck (2026-12-29, board logs + host; fix not on a board)
+
+C5VRX by Twotoz and the C5VRX contributors. Extends the analog filter sweep
+(2026-10-12, 2026-10-19), its screening (2026-10-25) and the DC-rail gate (#325).
+
+Three full calibrations on two other C5 boards (logs of 2026-12-01, the same
+sweep code in Triversity) all went wrong in the filter step:
+
+| board | end | cause |
+| --- | --- | --- |
+| B | `winner_width_failed` | the optional WIDE class rechecked at 15.6 MHz, 16.0 required |
+| C, run 1 | stored NORMAL 17.9 MHz noise bandwidth | swept on the chip's own DC, 18 % of the samples clipped; run 2 measured 14-15.5 MHz for the settings that cover 12 MHz |
+| C, run 2 | `winner_recheck_failed` | envelope 128 against a limit of 127 on one setting |
+
+The width comes in 625 kHz steps with a few percent of noise and the winner is
+by construction a setting near its limit, so a recheck under the limit is
+normal. One failed recheck of any class discarded all four classes. Host model
+with the production width, bandwidth and quiet functions and board B's 122
+logged widths: **82 of 160 sweeps discarded**; with the next candidate per
+class (up to 6), 0 of 160.
+
+**Changes.** A rejected winner makes way for the next measured setting of its
+class; only NORMAL is required, another class without a verified setting stays
+on the base map. A setting with more than 1 cell of DC gets a DC search, the
+pair is held for the rest of the sweep (at most 24 searches), and the windows
+are taken again; the quiet-channel test does the same for `dc_rails`. Stored
+calibrations stay valid: a board with a wide NORMAL (`T`) needs one full
+calibration. Expected effect: reliability; the base map a failed board falls
+back to measured 14.0 / 14.4 / 15.5 MHz for NORMAL on three boards.
+
+## The gain write leaves the DC hold (2026-12-28, static analysis + host; no board result)
+
+C5VRX by Twotoz and the C5VRX contributors. Implements step 2 of
+`docs/PR302_EDGE_PLAN.md`; extends the DC hold, bank-1 and LEVEL work below.
+
+**What one gain write did** (disassembly of the pinned libphy, and
+`rf_set_gain`): `phy_pbus_workmode()` puts the old row back on the chip's own
+DC, forces G50 (another RF stage) for ~2 us and clears the force bit; then the
+new row runs on the chip's DC during ten PBUS reads and ten writes, and only
+then on its calibrated pair. Within one RF stage (G54-G83 is one) the two rows
+differ in the BB, fine and DC words only.
+
+**Direct write** (`main/phy.c`, EXPERIMENTAL > GAIN WRITE = DIRECT, the
+default since 2026-12-30): the held row moves to the new one without leaving debug mode, at most
+six words, the one that lowers the gain first. The words of a row are the
+chip's own, read in work mode at the first (vendor-path) visit. Everything is
+read back; another RF stage, an unknown row, live words that differ or a wrong
+readback take the vendor path, and three wrong readbacks in a row switch
+DIRECT off until a reboot. `T` `GAIN_WRITE` shows count and time per path and
+the reasons. Host (`test/test_gain_direct_runtime.py`, production code on a
+PBUS model): 870 row pairs of the top stage end on the same words as the
+vendor path and never pass another RF stage. The model assumes that a new gain
+index does not load the row in debug mode; on a chip that does, the readback
+sees it. **Open:** the board. Console `K`
+(`capture_iq_snapshot.py --gain-write`) records the IQ across one live write
+with the path, the write's sample and its duration.
+
+**The "~7 ms per gain write" below is mostly the instrument.** The AFC skips
+every control window in the 5 ms after a gain write (`control.c`
+`receiver_ok`, `gain_settle`), and `video %` counts a skipped window as one
+without sync: up to 5 of the 7.4 ms per write in that regression is this
+gate, not lost picture. `sync_measured_pct` leaves those windows out. LEVEL
+was tuned with 7 ms.
+
+**FAST, the bare AGC** (`main/agc.c`, GAIN = FAST; operator idea: with a
+seamless write a faster AGC wins and LEVEL's rules can go). One smoothed input
+level, up in ~2 windows, down in ~6 ms, the row that puts it at 5.4 cells, 3 dB
+dead band with one re-centring move per level after ~20 ms, the noise-limited top row when weaker. No history, jump, home
+or learning rules. `test_agc_compare.c`, board-like gain error, LEVEL two seeds, FAST
+one:
+
+| model | write cost | score | writes/s | edge 3 dB |
+| --- | ---: | ---: | ---: | ---: |
+| LEVEL | 0 | 68.2 | 2.8 | 43.0 |
+| FAST | 0 | 71.3 | 74 | 44.3 |
+| FAST | 0.2 ms | 70.3 | 74 | 44.1 |
+| FAST | 0.6 ms | 68.3 | 74 | 43.9 |
+
+FAST needs a write well under ~0.6 ms to beat LEVEL. It gains in deep, slow
+fades and close in; at 100-200 km/h three of four cases were worse than LEVEL
+at 0.2 ms (an earlier FAST without the re-centring).
+On a steady carrier (12 levels) the re-centring lifts the worst level from 88.8
+to 93.8 (grain, "LEVEL radius" below) without repeated writes; without the
+once-per-level limit two rows swapped up to 76 times a second. The model charges every write
+the same, but a move between RF stages (below G54, a strong signal) still
+takes the vendor path: `T` `GAIN_WRITE` `other_stage` counts those. FAST with
+DIRECT is the default since 2026-12-30 by operator decision, before the board
+gave the cost; a stored LEVEL from before that moves to FAST once. Probe samples from before a write
+(the newest DMA descriptor) do not matter: a 250 us guard changed the score by 0.1 or less.
+
+**Grain and the RAM path.** 54 clean-carrier snapshots of October 2026
+(`research/data`, 8190 bytes): no phase step at the DMA descriptor boundaries,
+phase-step variance of even against odd samples 0.995, one isolated jump of 4
+cells or more in all of them. No sign of samples damaged on the way into the
+ring. Not excluded: a single lost sample at the ring end, and the current pin
+order (these captures predate it).
+
 ## Colour dots, the frame sweep and D32-R2 (2026-11-15, board capture + host)
 
 C5VRX by Twotoz and the C5VRX contributors. Operator report: coloured dots

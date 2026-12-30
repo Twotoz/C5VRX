@@ -55,7 +55,7 @@ static void status(void)
     printf("C5VRX5 version=%s demod=%s lane=ultrafine gain_owner=%s "
            "uptime_s=%lld heap_internal=%u heap_largest=%u heap_min=%u heap_dma=%u heap_dma_largest=%u heap_lp=%u heap_psram=%u fw=%s\n",
            esp_app_get_description()->version, transport_program_name(),
-           gm == GAIN_MODE_AUTO ? "keel1" : gm == GAIN_MODE_LEVEL ? "level" : gm == GAIN_MODE_RSSI ? "rssi" : "manual",
+           gm == GAIN_MODE_AUTO ? "keel1" : gm == GAIN_MODE_LEVEL ? "level" : gm == GAIN_MODE_FAST ? "fast" : gm == GAIN_MODE_RSSI ? "rssi" : "manual",
            esp_timer_get_time() / 1000000, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
            /* Lowest free since boot. Receiver/control storage is reserved
@@ -73,8 +73,9 @@ static void status(void)
     receiver_pause_print();
 }
 
-/* 8190 contiguous IQ bytes as hex lines (tools/capture_iq_snapshot.py). */
-static void snapshot(void)
+/* 8190 contiguous IQ bytes as hex lines (tools/capture_iq_snapshot.py).
+ * across_write (K): the same record with one live gain write inside it. */
+static void snapshot(bool across_write)
 {
     if (s_menu_active || receiver_paused()) { printf("IQSNAP_REFUSED context_busy\n"); return; }
     uint8_t *raw = malloc(C5V4_LEVEL_SAMPLE_BYTES);
@@ -82,15 +83,20 @@ static void snapshot(void)
     uint32_t epoch = s_gain_epoch;
     int64_t now = esp_timer_get_time();
     bool settled = now - s_last_gain_write_us >= 500 && s_gain.state != DG_SETTLE;
-    if (!settled || !copy_snapshot(raw) || epoch != s_gain_epoch) {
+    gain_write_capture_t w = {0};
+    if (across_write ? !receiver_gain_write_capture(raw, &w) :
+        !settled || !copy_snapshot(raw) || epoch != s_gain_epoch) {
         free(raw);
         printf("IQSNAP_REFUSED stale_or_settling\n");
         return;
     }
     uint32_t hash = 2166136261u;
     for (unsigned k = 0; k < C5V4_LEVEL_SAMPLE_BYTES; ++k) hash = (hash ^ raw[k]) * 16777619u;
-    printf("IQSNAP_BEGIN bytes=%u rate_hz=%u format=Ihigh_Qlow gain=%u lane=2 freq_mhz=%u fnv1a=%08lx fw=%s\n",
-           C5V4_LEVEL_SAMPLE_BYTES, IQ_RATE_HZ, s_current_gain, rf_frequency_mhz(), (unsigned long)hash, firmware_id());
+    printf("IQSNAP_BEGIN bytes=%u rate_hz=%u format=Ihigh_Qlow gain=%u lane=2 freq_mhz=%u fnv1a=%08lx fw=%s",
+           C5V4_LEVEL_SAMPLE_BYTES, IQ_RATE_HZ, across_write ? w.from : s_current_gain, rf_frequency_mhz(),
+           (unsigned long)hash, firmware_id());
+    if (across_write) printf(" to_gain=%u path=%s write_at=%d write_us=%d", w.to, w.direct ? "direct" : "vendor", w.write_at, w.write_us);
+    printf("\n");
     static const char hex[] = "0123456789abcdef";
     char line[513];
     for (unsigned offset = 0; offset < C5V4_LEVEL_SAMPLE_BYTES; offset += 256) {
@@ -193,10 +199,11 @@ static void help(void)
     printf("C5VRX-5 keys: T status, C calibration data dump (read only), D range/health report, M gain map (for a preset), R per-second FIELD_DIAG lines on/off,\n"
            "  g OUTPUT 0.5x..5.0x in 0.5x steps (saved after application; restored at boot),\n"
            "  l OUTPUT direct + digit: 0=0.5x 1=1.0x 2=1.5x ... 9=5.0x (one verified restart; saved like g),\n"
-           "  G RX gain LEVEL -> KEEL (KEEL-1) -> RSSI -> MAX -> fixed G78..G24 (models kept across reboots; MAX/fixed: next boot LEVEL),\n"
+           "  G RX gain LEVEL -> FAST -> KEEL (KEEL-1) -> RSSI -> MAX -> fixed G78..G24 (models kept across reboots; MAX/fixed: next boot LEVEL),\n"
            "  A live VTX profile switch on/off (continuous matching every 30 s; off = report only),\n"
            "  m decoder U80P64-R1 <-> U85Q (verified restart, saved; video stops briefly),\n"
-           "  I IQ snapshot, J bench frame sweep (one frame of IQ, still camera; tools/frame_sweep.py), o menu open/close, n/x menu next/select, c next channel, b next band, s scan,\n"
+           "  I IQ snapshot, J bench frame sweep (one frame of IQ, still camera; tools/frame_sweep.py),\n"
+           "  K IQ snapshot across one live gain write, three rows down and back (EXPERIMENTAL > GAIN WRITE; capture_iq_snapshot.py --gain-write), o menu open/close, n/x menu next/select, c next channel, b next band, s scan,\n"
            "  v video standard AUTO/NTSC/PAL, f analog filter AUTO/NARROW/NORMAL/WIDE (this boot; calibrated classes),\n"
            "  e close menu (web menu direct controls),\n"
            "  F calibrate current filter; B full RF optimization (ground only; video stops), L bench IQ lane comparison (video stops ~3 s),\n"
@@ -267,7 +274,8 @@ static void console_task(void *arg)
                 level_until = esp_timer_get_time() + 5000000;
                 break;
             case 'T': status(); break;
-            case 'I': snapshot(); break;
+            case 'I': snapshot(false); break;
+            case 'K': snapshot(true); break;
             case 'J': frame_sweep(); break;
             case 'F': filter_request(); break;
             case 'B': filter_request_full(); break;

@@ -115,6 +115,23 @@ bool agc_level_fold_radius_used(void);
 void agc_rssi_reset(agc_rssi_t *a, const int16_t row_db_q8[DG_STATES], uint8_t max_index);
 uint8_t agc_rssi_tick(agc_rssi_t *a, const dg_observation_t *o, uint8_t current, uint64_t now_us);
 
+/* FAST: the bare AGC for a gain write that costs no picture (EXPERIMENTAL >
+ * GAIN WRITE = DIRECT). One smoothed input level, quick up and slower down;
+ * the row that puts it at a fixed radius, the noise-limited top row when it is
+ * weaker. No history, jump, home or learning rules: LEVEL needs those because
+ * a vendor-path write is expensive. */
+typedef struct {
+    uint8_t max_index, top_index;
+    int16_t rel_q8[DG_STATES];
+    uint16_t noise_x16[DG_STATES];
+    int32_t level_q8;
+    bool centered;                    /* the one re-centring move at this level is done */
+    uint16_t off_windows;             /* windows in a row off the target, inside the dead band */
+    uint32_t folds, moves;
+} agc_fast_t;
+void agc_fast_reset(agc_fast_t *a, const int16_t row_db_q8[DG_STATES], uint8_t max_index, uint16_t noise_top_x16);
+uint8_t agc_fast_tick(agc_fast_t *a, const dg_observation_t *o, uint8_t current);
+
 /* A window where carrier and noise reached both rails of both axes: folded. */
 bool agc_folded(const dg_observation_t *o);
 /* 10 log10(x) in dB Q8, x >= 1 (integer). */

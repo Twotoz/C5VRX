@@ -7,6 +7,7 @@
  *   KEEL-1      the firmware core, dg_tick() (main/gain.c)
  *   LEVEL       the input-level AGC (main/agc.c)
  *   RSSI        a classic mean-power AGC (main/agc.c)
+ *   FAST        the bare AGC for a cheap gain write (main/agc.c)
  *   STATIC      the best single home row for the whole run (no writes; an
  *               a-posteriori choice, so a bound for "never write")
  *   IDEAL       any row usable at that tick, no write or DC cost: an upper
@@ -236,11 +237,12 @@ static double picture(const scenario_t *sc, double level_db, unsigned k, double 
 
 
 /* ---- controllers ---- */
-typedef enum { C_KEEL, C_LEVEL, C_RSSI, C_STATIC, C_IDEAL, C_COUNT } ctl_t;
-static const char *const s_ctl_name[C_COUNT] = {"KEEL-1", "LEVEL", "RSSI", "STATIC", "IDEAL"};
+typedef enum { C_KEEL, C_LEVEL, C_RSSI, C_FAST, C_STATIC, C_IDEAL, C_COUNT } ctl_t;
+static const char *const s_ctl_name[C_COUNT] = {"KEEL-1", "LEVEL", "RSSI", "FAST", "STATIC", "IDEAL"};
 static direct_gain_t g;
 static agc_level_t s_lv;
 static agc_rssi_t s_rs;
+static agc_fast_t s_fs;
 static uint8_t s_home[DG_STATES];
 static unsigned s_homes;
 
@@ -262,10 +264,11 @@ static result_t run(const scenario_t *sc, uint32_t seed, ctl_t ctl, int fixed_ro
     uint8_t applied = ctl == C_STATIC ? (uint8_t)fixed_row : table.max_index;
     dg_reset(&g, &table, applied);
     g.learn_enabled = true;
-    if (ctl == C_LEVEL || ctl == C_RSSI) {
+    if (ctl == C_LEVEL || ctl == C_RSSI || ctl == C_FAST) {
         int16_t db[DG_STATES];
         for (unsigned k = 0; k <= table.max_index; ++k) db[k] = (int16_t)lround(s_model_db[k] * 256.0);
         if (ctl == C_LEVEL) agc_level_reset(&s_lv, db, table.max_index, (uint16_t)lround(1.95 * 1.95 * 2.0 * 16.0));
+        else if (ctl == C_FAST) agc_fast_reset(&s_fs, db, table.max_index, (uint16_t)lround(1.95 * 1.95 * 2.0 * 16.0));
         else agc_rssi_reset(&s_rs, db, table.max_index);
     }
     uint64_t t = 1000, last_write = 0, last_fold = 0;
@@ -292,7 +295,7 @@ static result_t run(const scenario_t *sc, uint32_t seed, ctl_t ctl, int fixed_ro
             if (ctl == C_LEVEL && agc_folded(&o))
                 o.fold_r_x16 = agc_level_fold_radius(&s_lv, b, sizeof(b), applied, &o.fold_raw_x16, &o.fold_fit);
             target = ctl == C_KEEL ? dg_tick(&g, &o) : ctl == C_LEVEL ? agc_level_tick(&s_lv, &o, applied, t)
-                                                                      : agc_rssi_tick(&s_rs, &o, applied, t);
+                          : ctl == C_FAST ? agc_fast_tick(&s_fs, &o, applied) : agc_rssi_tick(&s_rs, &o, applied, t);
         }
         if (target != applied) {
             applied = target;
@@ -362,7 +365,7 @@ int main(int argc, char **argv)
     };
     const unsigned n = sizeof(sc) / sizeof(sc[0]);
     double score[C_COUNT] = {0}, writes[C_COUNT] = {0}, edge3u[C_COUNT] = {0}, weights = 0;
-    printf("%-44s %16s %16s %16s %16s %8s\n", "scenario (usable %, writes/s)", "KEEL-1", "LEVEL", "RSSI", "STATIC", "IDEAL");
+    printf("%-44s %16s %16s %16s %16s %16s %8s\n", "scenario (usable %, writes/s)", "KEEL-1", "LEVEL", "RSSI", "FAST", "STATIC", "IDEAL");
     for (unsigned k = 0; k < n; ++k) {
         result_t a[C_COUNT] = {{0}};
         for (uint32_t seed = 1; seed <= SEEDS; ++seed)

@@ -17,7 +17,7 @@ that does not help answer one of them:
 
 ## Storage
 
-A `flightlog` data partition of 1.5 MiB (the 8 MiB flash uses ~3.1 MiB):
+A `flightlog` data partition of 1.5 MiB (at 0x268000 since PR #328; all partitions end at 4 MiB):
 
 | region | size | content |
 | --- | ---: | --- |
@@ -196,4 +196,5 @@ model identity with any regression case; do not decode P64 as U85Q.
   session, JSON with boot, calibration, carrier and events, and the snapshots
   as `.bin` + `.json` for `research/sensitivity_model.py`.
 - The partition table changed: flash the full image once (the web flasher's
-  "Full firmware"); an app-only update leaves the log off and says so.
+  "Full firmware"). An app-only update keeps the old table, which still fits
+  an 8 MB board. The log moved with PR #328: save the old one first.

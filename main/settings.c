@@ -59,7 +59,12 @@ void settings_load(void)
 
 bool settings_prefs_load(settings_prefs_t *p)
 {
-    return blob_load("prefs", p, sizeof(*p)) && p->version == SETTINGS_PREFS_VERSION;
+    if (!blob_load("prefs", p, sizeof(*p))) return false;
+    if (p->version == 1u) {   /* stored again as version 2 with the next menu choice */
+        p->version = SETTINGS_PREFS_VERSION;
+        if (p->gain_mode == GAIN_MODE_LEVEL) p->gain_mode = GAIN_MODE_DEFAULT;
+    }
+    return p->version == SETTINGS_PREFS_VERSION;
 }
 
 void settings_prefs_store(const settings_prefs_t *p)

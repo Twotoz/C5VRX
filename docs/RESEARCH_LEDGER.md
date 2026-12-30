@@ -1,5 +1,29 @@
 # C5VRX research ledger (C5VRX-1 to C5VRX-5)
 
+## Filter calibration fallback and the 5 GHz RX tuning word (2026-12-29, host only)
+
+Extends the C5VRX-5 filter sweep by Twotoz and the C5VRX contributors. Tap and
+sample path unchanged. A class whose best setting fails its recheck now takes
+its next candidate, instead of discarding the whole sweep, and a setting with a
+large DC offset gets a DC search first. Evidence: host tests and a Monte Carlo
+on the production functions; no board measurement. See docs/FINDINGS.md "Filter
+calibration lost on one failed recheck".
+
+The same session read libphy for untried receive controls. One is left: the
+frequency-dependent word on PBUS block 7, bank 2. Disassembly only, nothing in
+the firmware changes it. See docs/PHY_BIAS_CODE_AUDIT.md "RX tuning word".
+
+## Direct gain write inside the DC hold (2026-12-28, host only)
+
+Extends the PBUS debug-mode DC hold (after ESPARGOS esp-sdr's bank-2
+correction), `phy_dco_try_pair` and the plan in `docs/PR302_EDGE_PLAN.md`.
+Tap unchanged: MODEM_DIAG Q4/I4 at RX40, raw 32 KiB ring, two lookups, unique
+CVBS20 as [D,D] at TX40; no CPU in the sample path. EXPERIMENTAL > GAIN WRITE,
+default DIRECT and GAIN = FAST since 2026-12-30 (operator decision). Evidence: libphy disassembly and host tests on a PBUS model; no
+board measurement. Remove it if raw IQ across a write (console `K`) shows no
+shorter disturbance than the vendor path. See docs/FINDINGS.md "The gain write
+leaves the DC hold".
+
 ## Hardware experiment FPGA_IQ: raw Q4/I4 to an FPGA (2026-11-16)
 
 Operator request: a hardware experiment build without the resistor DAC that
