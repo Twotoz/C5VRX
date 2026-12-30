@@ -44,7 +44,7 @@ static const experimental_item_t experimental_items[EXP_ITEMS] = {
      * gain row may carry; behind an external LNA it sets the highest row. */
     {"LEVEL TOP", 4, {"9", "12", "16", "6"}},
     {"LOW DC", 2, {"ON", "OFF"}},          /* calibration_dc.c: DC hold and servo on the rows under the DC table */
-    {"GAIN WRITE", 2, {"VENDOR", "DIRECT"}},   /* phy.c "direct gain write": stay in the DC hold inside one RF stage */
+    {"GAIN WRITE", 2, {"DIRECT", "VENDOR"}},   /* phy.c "direct gain write": stay in the DC hold inside one RF stage */
 };
 typedef struct { uint8_t version, value[EXP_ITEMS]; } experimental_blob_t;
 /* Reject the entire blob on invalid data; never load half an experiment. */

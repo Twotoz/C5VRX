@@ -45,14 +45,14 @@ static esp_timer_handle_t s_gain_timer;
 static TaskHandle_t s_observer, s_sentinel;
 static volatile uint8_t s_gain_mode = GAIN_MODE_DEFAULT;
 
-/* Menu/console cycle: LEVEL (the default), FAST, KEEL (KEEL-1), RSSI, MAX, then
+/* Menu/console cycle: LEVEL, FAST (the default), KEEL (KEEL-1), RSSI, MAX, then
  * fixed G78 down to G24. */
 static const uint8_t s_gain_modes[] = {GAIN_MODE_LEVEL, GAIN_MODE_FAST, GAIN_MODE_AUTO, GAIN_MODE_RSSI, GAIN_MODE_MAX,
                                        78, 72, 66, 60, 54, 48, 42, 36, 30, 24};
 
 uint8_t receiver_gain_mode(void) { return s_gain_mode; }
 
-/* MAX and fixed gains are never stored: such a boot starts LEVEL (operator
+/* MAX and fixed gains are never stored: such a boot starts FAST (operator
  * decision 2026-10-20: a fixed gain pressed once used to survive every
  * reboot and cost tens of dB of range without a warning). The automatic
  * models are kept by the settings prefs (control.c). user: an operator
@@ -64,7 +64,7 @@ void receiver_set_gain_mode(uint8_t mode, bool user)
     if (user) flightlog_event(FLOG_E_GAIN_MODE, &mode, 1);
     char buf[16];
     printf("GAIN mode=%s (%s)\n", receiver_gain_mode_name(mode, buf, sizeof(buf)),
-           receiver_gain_mode_auto(mode) ? "kept across reboots" : "this boot only; the next boot starts LEVEL");
+           receiver_gain_mode_auto(mode) ? "kept across reboots" : "this boot only; the next boot starts FAST");
 }
 
 uint8_t receiver_gain_mode_next(uint8_t mode)
@@ -1318,7 +1318,7 @@ void receiver_print(void)
         const unsigned rows = phy_gain_direct_status(d);
         printf("GAIN_WRITE mode=%s vendor=%lu/%luus/max%lu direct=%lu/%luus/max%lu rows=%u not_held=%lu unknown_row=%lu "
                "other_stage=%lu live_differs=%lu readback=%lu disabled=%lu (count/mean/max per path, then why DIRECT left "
-               "a write to the vendor path)\n", experimental_get(EXP_GAIN_WRITE) ? "DIRECT" : "VENDOR",
+               "a write to the vendor path)\n", experimental_get(EXP_GAIN_WRITE) ? "VENDOR" : "DIRECT",
                (unsigned long)s_write_n[0], (unsigned long)(s_write_n[0] ? s_write_sum_us[0] / s_write_n[0] : 0),
                (unsigned long)s_write_max_us[0], (unsigned long)s_write_n[1],
                (unsigned long)(s_write_n[1] ? s_write_sum_us[1] / s_write_n[1] : 0), (unsigned long)s_write_max_us[1], rows,

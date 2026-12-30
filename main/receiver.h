@@ -153,8 +153,8 @@ void output_auto_print(void);                   /* T: OUTPUT_AUTO (control.c) */
 void receiver_set_gain(uint8_t gain);
 void receiver_print(void);
 void receiver_print_map(void);   /* console M: GAINMAP line */
-/* Gain mode: GAIN_MODE_LEVEL (agc.h, the measured-quality AGC, the
- * default), GAIN_MODE_AUTO (KEEL-1, gain.c; shown as KEEL), GAIN_MODE_RSSI
+/* Gain mode: GAIN_MODE_FAST (agc.h, the bare AGC, the default),
+ * GAIN_MODE_LEVEL (agc.h, the measured-quality AGC), GAIN_MODE_AUTO (KEEL-1, gain.c; shown as KEEL), GAIN_MODE_RSSI
  * (agc.h, a baseline), GAIN_MODE_MAX (table maximum) or a fixed gain index
  * 20..max. Fixed modes skip the controller entirely; paused owners
  * (calibration, scan) still write and the mode returns after. The codes
@@ -164,11 +164,10 @@ void receiver_print_map(void);   /* console M: GAINMAP line */
 #define GAIN_MODE_RSSI  253u
 #define GAIN_MODE_LEVEL 254u
 #define GAIN_MODE_MAX   255u
-/* The boot mode without saved prefs, and after MAX or a fixed gain: LEVEL
- * (operator decision 2026-10-27, docs/FINDINGS.md "LEVEL on the measured
- * demod quality": KEEL-1 wrote 10-30 times a second on a strong signal and
- * kept writing on noise at the edge). */
-#define GAIN_MODE_DEFAULT GAIN_MODE_LEVEL
+/* The boot mode without saved prefs, and after MAX or a fixed gain: FAST with
+ * GAIN WRITE = DIRECT (operator decision 2026-12-30, before a board result;
+ * LEVEL was the default from 2026-10-27). */
+#define GAIN_MODE_DEFAULT GAIN_MODE_FAST
 /* A mode with an automatic controller (not a fixed gain). */
 static inline bool receiver_gain_mode_auto(uint8_t mode)
 {
@@ -357,7 +356,9 @@ void settings_save_output(unsigned level); /* only after verified output applica
  * FILTER choice, GAIN model and PHY FILT mode. Only the automatic gain
  * models are kept: MAX and fixed gains still return to AUTO at boot (a
  * forgotten fixed gain costs range without a sign, 2026-10-20). */
-#define SETTINGS_PREFS_VERSION 1u
+/* 2 (2026-12-30): FAST became the default. Version 1 always stored the mode, so
+ * its LEVEL cannot tell the default from a choice: it starts on the new default. */
+#define SETTINGS_PREFS_VERSION 2u
 typedef struct { uint8_t version; int8_t filter_select; uint8_t gain_mode, dfilt_mode; } settings_prefs_t;
 bool settings_prefs_load(settings_prefs_t *p);
 void settings_prefs_store(const settings_prefs_t *p);   /* written only when changed */

@@ -17,7 +17,7 @@ BOUNDARY = r'''
 #include <assert.h>
 #include <stdio.h>
 #include "experimental.h"
-#define GAIN_MODE_DEFAULT 254
+#define GAIN_MODE_DEFAULT 252
 #define PHY_DFILT_MODE_DEFAULT 12
 #define TRANSPORT_DEMOD_P64 0
 #define TRANSPORT_DEMOD_DEFAULT 3
@@ -28,7 +28,7 @@ BOUNDARY = r'''
 #define FLOG_T_EXP 7
 static bool s_afc_enabled=true, live, fail_phy, busy, stored;
 static uint32_t s_control_epoch;
-static unsigned mode=254, dfilt=12, demod, lane=2, events, records, dc_resets;
+static unsigned mode=252, dfilt=12, demod, lane=2, events, records, dc_resets;
 static experimental_blob_t disk;
 static size_t disk_size=sizeof(disk);
 static uint8_t event_data[4];

@@ -264,7 +264,8 @@ open the menu (menu: select).
 (digital filter mode), AFC (ON/OFF), CALIBRATE, OUTPUT (0.5–5.0x), GAIN
 (LEVEL/FAST/KEEL/RSSI/MAX/fixed), DEMOD (P64/U85Q/U50/D32), DAC TEST, EXIT. It closes after 30 s of
 inactivity (5 min in DAC TEST); entering and leaving can interrupt video.
-GAIN defaults to **LEVEL**; KEEL and RSSI are kept for comparison
+GAIN defaults to **FAST** with EXPERIMENTAL > GAIN WRITE on DIRECT (not yet
+board-tested); LEVEL, KEEL and RSSI are kept for comparison
 ([AGC research](docs/FINDINGS.md)). The automatic models are remembered
 across reboots; MAX and fixed gains never are.
 

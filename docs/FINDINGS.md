@@ -42,8 +42,8 @@ new row runs on the chip's DC during ten PBUS reads and ten writes, and only
 then on its calibrated pair. Within one RF stage (G54-G83 is one) the two rows
 differ in the BB, fine and DC words only.
 
-**Direct write** (`main/phy.c`, EXPERIMENTAL > GAIN WRITE = DIRECT, default
-VENDOR): the held row moves to the new one without leaving debug mode, at most
+**Direct write** (`main/phy.c`, EXPERIMENTAL > GAIN WRITE = DIRECT, the
+default since 2026-12-30): the held row moves to the new one without leaving debug mode, at most
 six words, the one that lowers the gain first. The words of a row are the
 chip's own, read in work mode at the first (vendor-path) visit. Everything is
 read back; another RF stage, an unknown row, live words that differ or a wrong
@@ -85,8 +85,9 @@ On a steady carrier (12 levels) the re-centring lifts the worst level from 88.8
 to 93.8 (grain, "LEVEL radius" below) without repeated writes; without the
 once-per-level limit two rows swapped up to 76 times a second. The model charges every write
 the same, but a move between RF stages (below G54, a strong signal) still
-takes the vendor path: `T` `GAIN_WRITE` `other_stage` counts those. LEVEL stays
-the default until the board gives the cost. Probe samples from before a write
+takes the vendor path: `T` `GAIN_WRITE` `other_stage` counts those. FAST with
+DIRECT is the default since 2026-12-30 by operator decision, before the board
+gave the cost; a stored LEVEL from before that moves to FAST once. Probe samples from before a write
 (the newest DMA descriptor) do not matter: a 250 us guard changed the score by 0.1 or less.
 
 **Grain and the RAM path.** 54 clean-carrier snapshots of October 2026

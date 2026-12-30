@@ -455,7 +455,7 @@ void dco_post_gain(uint8_t g)
  * that path. */
 bool dco_direct_gain(uint8_t from, uint8_t to)
 {
-    if (!experimental_get(EXP_GAIN_WRITE) || receiver_paused() || experimental_transfer_active()) return false;
+    if (experimental_get(EXP_GAIN_WRITE) || receiver_paused() || experimental_transfer_active()) return false;
     if (to < s_dco.lo && to < DC_SERVO_ROW0 && (dc_low_stage(to) < 0 || !low_base_ok(to))) return false;
     arc_gain_tuple_t a, b;
     int code[2];

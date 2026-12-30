@@ -74,7 +74,8 @@ Design, without guessing a register mapping:
 Status 2026-12-28: implemented, host-tested, not yet on a board (FINDINGS "The
 gain write leaves the DC hold"). Console `K` is step 1's capture for one write.
 
-EXPERIMENTAL item `GAIN WRITE: VENDOR / DIRECT`, default VENDOR, logged per
+EXPERIMENTAL item `GAIN WRITE: DIRECT / VENDOR`, default DIRECT since 2026-12-30
+(operator decision, no board result yet), logged per
 second like the other items. Host tests: cache validity across retune and
 filter change, fallback on readback mismatch, the tracked index after a
 release.
