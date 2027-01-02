@@ -53,9 +53,8 @@ def capture(port, out, timeout=600.0):
     import serial
     s = serial.Serial()
     s.port, s.baudrate, s.timeout, s.write_timeout = port, 115200, 0.2, 1
-    s.dtr = False
-    s.rts = False
-    s.open()
+    from quiet_port import open_low
+    open_low(s)
     try:
         # An earlier sweep may still be printing: wait for 3 s of quiet.
         quiet = time.monotonic()

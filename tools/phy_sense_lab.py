@@ -332,8 +332,8 @@ def record(port, outdir, suite, timeout_s):
     log = outdir / 'console.log'
     s = serial.Serial()
     s.port, s.baudrate, s.timeout, s.write_timeout = port, 115200, 0.1, 1
-    s.dtr = s.rts = False
-    s.open()
+    from quiet_port import open_low
+    open_low(s)
     try:
         s.reset_input_buffer()
         s.write(b'S')

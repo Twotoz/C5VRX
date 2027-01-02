@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -126,6 +127,11 @@ class FlashToolTest(unittest.TestCase):
                 flash.main(["COM6"] + argv)
 
 
+# tools/quiet_port.py: POSIX opens with DTR still high and RTS low, and drops
+# DTR after the open, so the port never passes through DTR=0/RTS=1 (reset).
+AT_OPEN = (False, False) if os.name == "nt" else (True, False)
+
+
 class FakePort:
     """Serial port double: records line states at open, replays reads, can fail."""
     opened = []
@@ -171,7 +177,8 @@ class MonitorTest(unittest.TestCase):
     def test_opens_with_lines_low_and_forwards_keys(self):
         port = FakePort([b"boot\n", b"", b"T: ch A1\n"])
         out = self.monitor(port, [None, "T", None])
-        self.assertEqual(FakePort.opened, [(False, False)])
+        self.assertEqual(FakePort.opened, [AT_OPEN])
+        self.assertEqual((port.dtr, port.rts), (False, False))
         self.assertIn("boot\nT: ch A1\n", out)
         self.assertEqual(port.writes, [b"T"])
 
@@ -185,7 +192,8 @@ class MonitorTest(unittest.TestCase):
         # Open fails while the restart re-enumerates USB, then the port drops mid-read.
         port = FakePort([b"a", flash_serial.SerialException("lost"), b"b"], fail_open=3)
         out = self.monitor(port, [None, None, None])
-        self.assertEqual(FakePort.opened, [(False, False), (False, False)])
+        self.assertEqual(FakePort.opened, [AT_OPEN, AT_OPEN])
+        self.assertEqual((port.dtr, port.rts), (False, False))
         self.assertIn("port lost, reopening", out)
         self.assertIn("b", out.split("reopening")[1])
 
@@ -432,8 +440,48 @@ class CheckBoardTest(unittest.TestCase):
                 mock.patch.object(flash.time, "monotonic", lambda: next(clock)):
             lines = flash.check_board("COM6", console, True)
         self.assertEqual(port.writes, [b"T", b"D"])
-        self.assertTrue(all(o == (False, False) for o in FakePort.opened))
+        self.assertTrue(all(o == AT_OPEN for o in FakePort.opened))
+        self.assertEqual((port.dtr, port.rts), (False, False))
         self.assertEqual(lines, GOOD)
+
+
+class QuietPortTest(unittest.TestCase):
+    """The line states a port passes through, in order, for each platform."""
+
+    class Lines:
+        def __init__(self):
+            object.__setattr__(self, "is_open", False)
+            object.__setattr__(self, "seen", [])
+            object.__setattr__(self, "dtr", True)
+            object.__setattr__(self, "rts", True)
+
+        def __setattr__(self, name, value):
+            object.__setattr__(self, name, value)
+            if self.is_open:              # a closed port only stores the wish
+                self.seen.append((self.dtr, self.rts))
+
+        def open(self):
+            # The kernel raises both lines; pyserial then writes DTR, then RTS.
+            want = (self.dtr, self.rts)
+            object.__setattr__(self, "is_open", True)
+            self.seen.append((True, True))
+            self.seen.append((want[0], True))
+            self.seen.append(want)
+
+    def lines(self, name):
+        import quiet_port
+        port = self.Lines()
+        with mock.patch.object(quiet_port.os, "name", name):
+            quiet_port.open_low(port)
+        return port.seen
+
+    def test_posix_never_passes_through_the_reset_state(self):
+        seen = self.lines("posix")
+        self.assertNotIn((False, True), seen)
+        self.assertEqual(seen[-1], (False, False))
+
+    def test_windows_keeps_the_old_order(self):
+        self.assertEqual(self.lines("nt")[-1], (False, False))
 
 
 if __name__ == "__main__":
