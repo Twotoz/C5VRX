@@ -28,9 +28,9 @@ HERE = Path(__file__).resolve().parent
 
 def port_open(port):
     s = serial.Serial()
-    s.port, s.baudrate, s.timeout, s.dtr, s.rts = port, 115200, .1, False, False
-    s.open()
-    return s
+    s.port, s.baudrate, s.timeout = port, 115200, .1
+    from quiet_port import open_low
+    return open_low(s)
 
 
 def reboot(port):

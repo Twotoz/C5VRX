@@ -96,8 +96,9 @@ def dump(port, out, passes=4):
     tasks print too); every FLOG_D line carries its CRC-32."""
     import serial
     s = serial.Serial()
-    s.port, s.baudrate, s.timeout, s.dtr, s.rts = port, 115200, .2, False, False
-    s.open()
+    s.port, s.baudrate, s.timeout = port, 115200, .2
+    from quiet_port import open_low
+    open_low(s)
     image = bytearray(bytes([0xff]) * PARTITION)
     got, bad, want = set(), 0, None
     for attempt in range(passes):

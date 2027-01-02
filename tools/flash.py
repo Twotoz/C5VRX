@@ -117,10 +117,8 @@ def open_quiet(port):
     import serial
     s = serial.Serial()
     s.port, s.baudrate, s.timeout, s.write_timeout = port, 115200, 0.05, 0.5
-    s.dtr = False
-    s.rts = False
-    s.open()
-    return s
+    from quiet_port import open_low
+    return open_low(s)
 
 
 def elf_sha256(build):

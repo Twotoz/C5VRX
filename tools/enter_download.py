@@ -19,6 +19,8 @@ import time
 
 import serial
 
+from quiet_port import open_low
+
 ACK = b"download_boot=requested"
 
 
@@ -26,10 +28,8 @@ def enter_download(port, attempts=5, settle_s=1.5, log=print):
     for attempt in range(1, attempts + 1):
         s = serial.Serial()
         s.port, s.baudrate, s.timeout, s.write_timeout = port, 115200, 0.05, 0.5
-        s.dtr = False
-        s.rts = False
         try:
-            s.open()
+            open_low(s)
         except serial.SerialException as e:
             log(f"enter_download: open {port} failed ({e}); retrying")
             time.sleep(0.5)

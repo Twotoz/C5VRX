@@ -58,10 +58,11 @@ def main():
     ap.add_argument('port');ap.add_argument('output',type=Path);a=ap.parse_args()
     if a.output.exists() or a.output.with_suffix('.json').exists():ap.error('use a fresh output path')
     import serial
-    s=serial.Serial();s.port=a.port;s.baudrate=115200;s.timeout=.1;s.write_timeout=1;s.dtr=False;s.rts=False
+    s=serial.Serial();s.port=a.port;s.baudrate=115200;s.timeout=.1;s.write_timeout=1
     lines=[]
     try:
-        s.open();s.reset_input_buffer();s.write(b'I');end=time.monotonic()+10;buffer=b''
+        from quiet_port import open_low
+        open_low(s);s.reset_input_buffer();s.write(b'I');end=time.monotonic()+10;buffer=b''
         while time.monotonic()<end:
             buffer+=s.read(4096)
             while b'\n' in buffer:
